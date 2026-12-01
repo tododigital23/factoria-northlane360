@@ -47,7 +47,7 @@ def test_unsafe_action_does_not_mix_with_data_answers():
                   "Nova Demo",DEPTS,WORKERS,TASKS,EVENTS)
     assert result["intents"]==["action"]
     assert result["read_only"] is True
-    assert "no ejecuta órdenes" in result["answer"]
+    assert "no ha modificado ningún dato" in result["answer"] and "Director virtual" in result["answer"]
 
 def test_request_rejects_invalid_context_and_anonymous():
     assert client.post(URL,json={"question":"¿Y cuántas?","context_intent":"owner"}).status_code==422

@@ -72,7 +72,7 @@ def test_chat_denies_unauthorized_company_before_fetching_tenant_data():
 def test_action_queries_never_invoke_actions():
     result=answer("Crea una empresa nueva","Nova Demo",[],[],[],[])
     assert result["intent"]=="action" and result["read_only"] is True
-    assert "no ejecuta órdenes" in result["answer"]
+    assert "no ha modificado ningún dato" in result["answer"] and "sí" in result["answer"].lower()
 
 def test_intents_in_spanish_and_accented_questions():
     assert choose_intent("¿Qué tareas están BLOQUEADAS?")=="blocked"
