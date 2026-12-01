@@ -31,9 +31,13 @@ def test_title_draft_analysis_run_makes_agent_work_then_await_review():
  assert running['workers'][0]['phase']=='analyzing'
  assert running['workers'][0]['animation_until'] is not None
  assert running['workers'][0]['task_id']==str(T)
+ # Los title-draft no contaminan recent_jobs (contrato documental del cliente).
+ assert all(j.get('kind')!='title_draft' for j in running['recent_jobs'])
+ assert all(j['state']!='running' for j in running['recent_jobs'])
  done=summarize(ORG,DEPTS,WORKERS,TASKS,{},{},{},NOW,{str(T):[(run,'completed',NOW-timedelta(minutes=1),NOW)]})
  assert done['workers'][0]['phase']=='awaiting_review'
  assert done['workers'][0]['animation_until'] is None
+ assert done['attention_records_in_sample']<=done['sample']['tasks_scanned']*20
 
 @pytest.mark.parametrize('why',['expired_lease','expired_job','attention','cancel','inactive','changed_worker','missing_lease','changed_task'])
 def test_stale_uncertain_or_mismatched_records_do_not_animate(why):

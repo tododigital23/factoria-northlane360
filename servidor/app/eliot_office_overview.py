@@ -97,11 +97,10 @@ def summarize(org,departments,workers,tasks,histories,leases,reviews,now=None,an
    phase,animation_until='attention',None
   else:
    continue
+  # Solo mueve la fase del agente. No entra en recent_jobs: ese listado es
+  # del contrato documental (jobNames) y el cliente rechaza estados como
+  # «running» o attention_records > tasks_scanned.
   signals.setdefault(assignee,[]).append((phase,animation_until,str(run_id),tid,title if isinstance(title,str) else 'Encargo'))
-  recent.append({'id':str(run_id),'run_id':str(run_id),'task_id':tid,'task_title':title if isinstance(title,str) else 'Encargo',
-                 'state':run_status,'worker_id':assignee,'created_at':started.isoformat(),
-                 'review_state':'pending' if run_status=='completed' else None,
-                 'needs_attention':run_status in {'failed','completed'},'kind':'title_draft'})
  priority={'attention':7,'awaiting_review':6,'analyzing':5,'reading':4,'preparing':3,'queued':2}
  for w in people:
   items=signals.get(w['id'],[]);running=[i for i in items if i[0] in {'preparing','reading','analyzing'}]
