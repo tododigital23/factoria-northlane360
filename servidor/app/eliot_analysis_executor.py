@@ -14,8 +14,9 @@ from app.eliot_model_limits import reserve_model_request, record_token_usage
 
 NOTICE_TITLE = "Borrador basado únicamente en el título de la tarea. No se han leído documentos.\n\n"
 NOTICE_DB = (
-    "Borrador basado en el título y en datos reales de la base de la empresa "
-    "(hosting, solo lectura). No se ha modificado nada.\n\n"
+    "Diagnóstico con datos reales de la base de la empresa (hosting, solo lectura). "
+    "Este paso NO cambia la tienda: es un informe para revisar. "
+    "Para aplicar una mejora: Operación tienda o Telegram «mejora» y confirma con «sí».\n\n"
 )
 MAX_REPORT_CHARS = 4500
 MAX_DB_CHARS = 8000

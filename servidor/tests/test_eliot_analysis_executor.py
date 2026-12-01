@@ -74,6 +74,7 @@ def test_uses_company_db_ops_when_connector_available():
     data=json.loads(call.call_args.args[0].data)
     assert error is None
     assert "datos reales de la base" in report
+    assert "NO cambia la tienda" in report
     assert "company_database_ops_untrusted" in data["input"]
     assert "Cobros hoy: 5" in data["input"]
     assert data["tools"]==[] and data["store"] is False

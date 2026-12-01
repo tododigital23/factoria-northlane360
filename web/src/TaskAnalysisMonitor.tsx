@@ -158,6 +158,8 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
    <div className="analysis-run-meta"><strong>{r.state}</strong><span>{new Date(r.started_at).toLocaleString("es-ES")}</span></div>
    {r.report&&<ReportMarkdown content={r.report}/>}
    {r.error_code&&<p>Motivo: {r.error_code}</p>}
+   {r.state==="completed"&&r.report&&r.report.includes("datos reales de la base")&&
+    <p role="status">Siguiente paso: esto es diagnóstico. Para <strong>aplicar</strong> cambios en la tienda ve a Operación tienda o escribe «mejora» en Telegram y confirma con «sí» (hace falta ELIOT_COMPANY_DB_WRITES=on).</p>}
   </article>)}
   <button type="button" className="button-outline" disabled={busy} onClick={()=>void refresh()}>{busy?"Actualizando…":"Actualizar"}</button>
  </section>;
