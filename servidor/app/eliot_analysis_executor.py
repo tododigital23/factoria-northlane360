@@ -6,6 +6,7 @@ hosting DB is connected, a read-only ops snapshot from that connector.
 """
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 
@@ -89,7 +90,14 @@ def generate_draft(
         return None, "provider_error"
     if not 3 <= len(task_title.strip()) <= 200:
         return None, "invalid_response"
-    if not reserve_model_request(organization_id):
+    reserved = False
+    for attempt in range(3):
+        if reserve_model_request(organization_id):
+            reserved = True
+            break
+        if attempt < 2:
+            time.sleep(min(2 ** attempt, 8))
+    if not reserved:
         return None, "rate_limited"
     from app import eliot_durable_budget as budget
     allowed, durable_key = budget.reserve(organization_id, verified_subject, request_key)
@@ -138,31 +146,46 @@ def generate_draft(
         "store": False,
         "max_output_tokens": max_tokens,
     }
-    request = urllib.request.Request(
-        OPENAI_URL,
-        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-        headers={
-            "Authorization": "Bearer " + os.environ["OPENAI_API_KEY"],
-            "Content-Type": "application/json",
-        },
-        method="POST",
-    )
+    raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    headers = {
+        "Authorization": "Bearer " + os.environ["OPENAI_API_KEY"],
+        "Content-Type": "application/json",
+    }
+    # Una sola reserva local/durable; reintentar solo la llamada HTTP si OpenAI responde 429.
+    for attempt in range(3):
+        request = urllib.request.Request(OPENAI_URL, data=raw, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(request, timeout=35) as response:
+                if response.status != 200:
+                    return None, "provider_error"
+                payload_out = json.loads(response.read(120000))
+            if not isinstance(payload_out, dict):
+                return None, "invalid_response"
+            record_token_usage(organization_id, payload_out)
+            budget.reconcile(organization_id, verified_subject, durable_key, payload_out)
+            text = extract_text(payload_out)
+            if not text:
+                return None, "invalid_response"
+            return (notice + text)[:MAX_REPORT_CHARS], None
+        except urllib.error.HTTPError as exc:
+            if exc.code == 429 and attempt < 2:
+                wait = _retry_after_seconds(exc, fallback=2 ** attempt)
+                time.sleep(min(max(wait, 1), 20))
+                continue
+            if exc.code == 429:
+                return None, "rate_limited"
+            return None, "provider_error"
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError, TypeError, KeyError):
+            return None, "provider_error"
+    return None, "rate_limited"
+
+
+def _retry_after_seconds(exc: urllib.error.HTTPError, fallback: int) -> int:
+    raw = ""
     try:
-        with urllib.request.urlopen(request, timeout=35) as response:
-            if response.status != 200:
-                return None, "provider_error"
-            payload_out = json.loads(response.read(120000))
-        if not isinstance(payload_out, dict):
-            return None, "invalid_response"
-        record_token_usage(organization_id, payload_out)
-        budget.reconcile(organization_id, verified_subject, durable_key, payload_out)
-        text = extract_text(payload_out)
-        if not text:
-            return None, "invalid_response"
-        return (notice + text)[:MAX_REPORT_CHARS], None
-    except urllib.error.HTTPError as exc:
-        if exc.code == 429:
-            return None, "rate_limited"
-        return None, "provider_error"
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError, TypeError, KeyError):
-        return None, "provider_error"
+        raw = exc.headers.get("Retry-After") if exc.headers else ""
+    except Exception:
+        raw = ""
+    if isinstance(raw, str) and raw.strip().isdigit():
+        return int(raw.strip())
+    return fallback

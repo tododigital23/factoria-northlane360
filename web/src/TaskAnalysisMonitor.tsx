@@ -22,10 +22,18 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
  const [status,setStatus]=useState("");
  const [busy,setBusy]=useState(false);
  const [autoNote,setAutoNote]=useState("");
+ const rateRetry=useRef(false);
  const root=API_ROOT+"/v1/me/organizations/"+encodeURIComponent(organizationId);
  const taskBase=root+"/tasks/"+encodeURIComponent(taskId)+"/execution";
  const pending=taskStatus==="pending";
  const assigned=!!workerId;
+ const reasonLabel=(code:string|null)=>{
+  if(code==="rate_limited")return "Límite de ritmo del modelo (espera unos segundos y reintenta).";
+  if(code==="provider_error")return "El proveedor IA no respondió bien.";
+  if(code==="invalid_response")return "Respuesta del modelo no válida.";
+  if(code==="executor_disabled"||code==="internal_error")return "Motor o error interno.";
+  return code?("Motivo: "+code):"";
+ };
 
  async function token(write:boolean){
   return getAccessTokenSilently({authorizationParams:{
@@ -66,7 +74,7 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
  }
 
  const autoTried=useRef(false);
- useEffect(()=>{autoTried.current=false;void refresh();},[organizationId,taskId,workerId]);
+ useEffect(()=>{autoTried.current=false;rateRetry.current=false;void refresh();},[organizationId,taskId,workerId]);
 
  async function generateNow(){
   if(busy||!workerId){
@@ -147,6 +155,20 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
   // eslint-disable-next-line react-hooks/exhaustive-deps
  },[runs,cap,assigned,pending,workerId,busy]);
 
+ useEffect(()=>{
+  if(rateRetry.current||busy||!assigned||!pending||!workerId||!runs)return;
+  const hit=runs.find(r=>r.state==="failed"&&r.error_code==="rate_limited");
+  if(!hit||runs.some(r=>r.state==="completed"||r.state==="running"))return;
+  rateRetry.current=true;
+  setAutoNote("Tope de ritmo: reintento automático en 20 s…");
+  const t=window.setTimeout(()=>{
+   setAutoNote("Reintentando borrador…");
+   void generateNow().then(()=>setAutoNote(""));
+  },20000);
+  return ()=>window.clearTimeout(t);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+ },[runs,assigned,pending,workerId,busy]);
+
  const hasDraft=!!runs?.some(r=>r.state==="completed"&&!!r.report);
  const motorOff=cap!==null&&cap.enabled===false;
  const showGenerate=assigned&&pending&&!hasDraft;
@@ -171,7 +193,7 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
   {runs&&runs.map(r=><article key={r.id} className="task-analysis-run">
    <div className="analysis-run-meta"><strong>{r.state}</strong><span>{new Date(r.started_at).toLocaleString("es-ES")}</span></div>
    {r.report&&<ReportMarkdown content={r.report}/>}
-   {r.error_code&&<p>Motivo: {r.error_code}</p>}
+   {r.error_code&&<p>{reasonLabel(r.error_code)}</p>}
    {r.state==="completed"&&r.report&&r.report.includes("datos reales de la base")&&
     <p role="status">Siguiente paso: esto es diagnóstico. Para <strong>aplicar</strong> cambios en la tienda ve a Operación tienda o escribe «mejora» en Telegram y confirma con «sí» (hace falta ELIOT_COMPANY_DB_WRITES=on).</p>}
   </article>)}
