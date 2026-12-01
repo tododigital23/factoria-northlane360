@@ -117,19 +117,24 @@ def _said_yes(text: str) -> bool:
     words = said.split()
     if not words:
         return False
-    if words[0] in ('hazlo', 'aplica', 'aplicar', 'aplicarlo', 'aplicalas', 'confirmo', 'adelante', 'dale'):
+    if words[0] in ('hazlo', 'aplica', 'aplicar', 'aplicarlo', 'aplicalas', 'apliques', 'confirmo', 'adelante', 'dale'):
         return True
     if words[:2] in (['si', 'hazlo'], ['si', 'aplica'], ['si', 'adelante'], ['ok', 'hazlo'], ['si', 'confirmo']):
+        return True
+    # «que apliques las mejoras», «sí aplícalas», etc. cuentan como confirmación.
+    # Ojo: subjuntivo español usa «apliqu…» (con q), no «aplic…».
+    if re.search(r'\b(hazlo|apli(?:c|qu)\w*|confirmo|adelante)\b', said):
         return True
     return False
 
 
 def _wants_start(text: str) -> bool:
-    """True solo ante órdenes claras de aplicar/arrancar; no ante «qué puedes mejorar»."""
+    """True ante órdenes de aplicar/arrancar (incluye «apliques», «aplicarlas»…); no ante «qué puedes mejorar»."""
     said = _plain_said(text)
     if not said:
         return False
-    if re.search(r'\b(hazlo|aplica|aplicar|aplicarlo|aplicalas|arranca|arrancar|iniciar)\b', said):
+    # aplica/aplicar (c) y aplique/apliques (qu); no basta «mejora» en pregunta abierta.
+    if re.search(r'\b(hazlo|apli(?:c|qu)\w*|arranc\w+|iniciar|implement\w+)\b', said):
         return True
     if 'pon en marcha' in said or 'poner en marcha' in said:
         return True
@@ -138,6 +143,8 @@ def _wants_start(text: str) -> bool:
     if said in ('mejora', 'mejoras', 'mejora la tienda', 'mejorar', 'mejorar la tienda'):
         return True
     if re.search(r'\bmejora(s)? (la |de )?(tienda|sistema|chat|atencion)\b', said):
+        return True
+    if re.search(r'\blas mejoras\b', said) and re.search(r'\b(mencionad\w*|indicad\w*|propuest\w*|esas|dichas)\b', said):
         return True
     return False
 
@@ -905,11 +912,13 @@ def web_answer(subject, organization_id, owner_orgs, question, snapshot=None, co
         chat.context = context
         chat.actions = actions_on
         chat.web_org = org
-    # 1) Confirmar. 2) Armar hazlo/aplica sin LLM. 3) Conversar (si hay IA).
+    # 1) Confirmar. 2) Armar hazlo/aplica/apliques sin LLM (el modelo se niega si llega a ask). 3) Conversar.
     done = chat.confirm(q)
     if done is not None:
         return done, chat.private
-    if chat.actions and _wants_start(q):
+    if _wants_start(q):
+        if not chat.actions:
+            return ('Jefe, las acciones de Freddy están apagadas (ELIOT_FREDDY_ACTIONS). Actívalas en Railway.', False)
         armed = chat.arm_start(q, company_hint=company)
         if armed:
             chat.history += [(chat.now(), 'user', q), (chat.now(), 'assistant', armed)]

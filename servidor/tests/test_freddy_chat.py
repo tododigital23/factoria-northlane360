@@ -428,8 +428,11 @@ def test_web_arma_mejora_sin_llm_y_confirma_con_aplica(monkeypatch):
 
 def test_said_yes_y_wants_start():
     assert fc._said_yes('Sí') and fc._said_yes('hazlo') and fc._said_yes('aplica las mejoras mencionadas')
+    assert fc._said_yes('que apliques las mejoras mencionadas')
     assert not fc._said_yes('no') and not fc._said_yes('vale')
     assert fc._wants_start('aplica las mejoras') and fc._wants_start('hazlo') and not fc._wants_start('¿ventas de hoy?')
+    assert fc._wants_start('que apliques las mejoras mencionadas')
+    assert fc._wants_start('las mejoras mencionadas') and not fc._wants_start('qué puedes mejorar de la empresa')
 
 
 def test_web_hazlo_sin_notifier_siembra_y_arma_encargo(monkeypatch):
@@ -444,3 +447,28 @@ def test_web_hazlo_sin_notifier_siembra_y_arma_encargo(monkeypatch):
         assert '¿Lo hago?' in first and fc._web[('auth0|jefe', ORG)].pending['kind'] == 'office_spawn'
         done, _ = fc.web_answer('auth0|jefe', ORG, [ORG], 'hazlo', company_name='Digital services llc')
         assert 'solo-web' in done and done.startswith('✅')
+
+
+def test_web_apliques_las_mejoras_no_pasa_por_el_modelo(monkeypatch):
+    """«que apliques…» (subjuntivo con q) debe armar trabajo, no el texto «no tengo herramientas»."""
+    n = notifier()
+    monkeypatch.setenv('ANTHROPIC_API_KEY', 'k')
+    monkeypatch.delenv('ELIOT_FREDDY_ACTIONS', raising=False)
+    fc._web.clear()
+    monkeypatch.setattr(nt, '_notifier', n)
+    c = Cliente(texto('NO DEBERIA LLEGAR AL MODELO'))
+    monkeypatch.setattr(fc.anthropic, 'Anthropic', lambda: c)
+    prop = {'accion': 'settings_set', 'datos': {'clave': 'chat_auto_reply', 'valor': 'on'}, 'resumen': 'Activar auto-reply.'}
+    previa = {'ok': True, 'hecho': False, 'resumen': 'Cambiar chat_auto_reply → on'}
+    feed = {'url': FEED, 'secret': 's' * 40, 'actions': {'settings_set': True}, 'kind': 'database'}
+    with patch.object(nt, 'companies', return_value=[(ORG, 'Digital services llc', feed)]), \
+            patch('app.eliot_store_improve.writes_enabled', return_value=True), \
+            patch('app.eliot_store_improve.draft_proposals', return_value=[prop]), \
+            patch('app.eliot_store_improve.read_setting_value', return_value='off'), \
+            patch('app.eliot_company_db.act', return_value=previa):
+        out, _ = fc.web_answer(
+            'auth0|jefe', ORG, [ORG], 'que apliques las mejoras mencionadas',
+            {'empresa': 'Digital services llc'}, company_name='Digital services llc',
+        )
+        assert '¿Lo hago?' in out and 'NO DEBERIA' not in out
+        assert not c.peticiones and fc._web[('auth0|jefe', ORG)].pending['kind'] == 'store_improve'
