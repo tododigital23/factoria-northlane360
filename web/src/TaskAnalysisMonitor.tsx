@@ -1,4 +1,4 @@
-import {useEffect,useState} from "react";
+import {useEffect,useRef,useState} from "react";
 import {useAuth0} from "./auth";
 import {API_ROOT} from "./holdingApi";
 import {ReportMarkdown} from "./ReportMarkdown";
@@ -12,7 +12,7 @@ type Props={
  workerId?:string|null;workerState?:string|null;taskStatus?:string;
 };
 
-/** Monitoreo + botón siempre visible para generar el borrador. */
+ /** Monitoreo; el borrador arranca solo al asignar (sin pulsar Autorizar). */
 export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerState=null,taskStatus="pending"}:Props){
  const {getAccessTokenSilently}=useAuth0();
  const [runs,setRuns]=useState<Run[]|null>(null);
@@ -21,6 +21,7 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
  const [error,setError]=useState("");
  const [status,setStatus]=useState("");
  const [busy,setBusy]=useState(false);
+ const [autoNote,setAutoNote]=useState("");
  const root=API_ROOT+"/v1/me/organizations/"+encodeURIComponent(organizationId);
  const taskBase=root+"/tasks/"+encodeURIComponent(taskId)+"/execution";
  const pending=taskStatus==="pending";
@@ -64,7 +65,8 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
   finally{setBusy(false);}
  }
 
- useEffect(()=>{void refresh();},[organizationId,taskId,workerId]);
+ const autoTried=useRef(false);
+ useEffect(()=>{autoTried.current=false;void refresh();},[organizationId,taskId,workerId]);
 
  async function generateNow(){
   if(busy||!workerId){
@@ -134,26 +136,38 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
   }finally{setBusy(false);}
  }
 
+ useEffect(()=>{
+  if(autoTried.current||busy||!assigned||!pending||!workerId)return;
+  if(runs===null)return;
+  if(runs.some(r=>r.state==="completed"||r.state==="running"||r.state==="failed"))return;
+  if(cap!==null&&cap.enabled===false)return;
+  autoTried.current=true;
+  setAutoNote("Arrancando borrador automáticamente…");
+  void generateNow().then(()=>setAutoNote(""));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+ },[runs,cap,assigned,pending,workerId,busy]);
+
  const hasDraft=!!runs?.some(r=>r.state==="completed"&&!!r.report);
  const motorOff=cap!==null&&cap.enabled===false;
- // Siempre mostrar el botón si hay responsable y no hay borrador: el API dirá el motivo si falla.
  const showGenerate=assigned&&pending&&!hasDraft;
+ const showRetry=showGenerate&&(autoTried.current||!!error||runs!==null&&runs.some(r=>r.state==="failed"));
 
  return <section className="task-analysis-monitor">
-  <div className="analysis-run-heading"><strong>Progreso del encargo</strong><span>Monitoreo</span></div>
+  <div className="analysis-run-heading"><strong>Progreso del encargo</strong><span>Automático</span></div>
   {busy&&runs===null&&<p>Cargando…</p>}
+  {autoNote&&<p role="status">{autoNote}</p>}
   {error&&<p role="alert">{error}</p>}
   {status&&<p role="status">{status}</p>}
-  {motorOff&&<p role="status">Aviso: el motor IA figura deshabilitado para esta empresa. Puedes pulsar el botón; si falla, revisa Railway (ejecutor + OpenAI + allowlist).</p>}
-  {workerState&&workerState!=="idle"&&showGenerate&&<p role="status">El responsable está en estado «{workerState}». Si falla la autorización, déjalo en idle (disponible) en Trabajadores IA.</p>}
-  {runs&&runs.length===0&&<p role="status">Aún no hay borrador.</p>}
-  {showGenerate&&<p>
-   <button type="button" className="office-primary" disabled={busy} onClick={()=>void generateNow()}
+  {motorOff&&<p role="status">Aviso: el motor IA figura deshabilitado para esta empresa. Revisa Railway (ejecutor + OpenAI + allowlist) o reintenta abajo.</p>}
+  {workerState&&workerState!=="idle"&&showGenerate&&<p role="status">El responsable está en estado «{workerState}». Si el arranque automático falla, déjalo en idle en Trabajadores IA.</p>}
+  {runs&&runs.length===0&&!busy&&!autoNote&&<p role="status">Sin borrador aún; el sistema lo genera solo al asignar.</p>}
+  {showRetry&&<p>
+   <button type="button" className="office-primary" disabled={busy} onClick={()=>{autoTried.current=false;void generateNow();}}
     style={{display:"inline-block",marginTop:8,padding:"10px 16px",fontWeight:600}}>
-    {busy?"Generando…":(approval?"Generar borrador ahora →":"Autorizar y generar borrador →")}
+    {busy?"Generando…":"Reintentar borrador →"}
    </button>
   </p>}
-  {!assigned&&pending&&<p role="status">Asigna un responsable (Programador IA) para poder generar el borrador.</p>}
+  {!assigned&&pending&&<p role="status">Asigna un responsable (Programador IA); el borrador arrancará solo.</p>}
   {runs&&runs.map(r=><article key={r.id} className="task-analysis-run">
    <div className="analysis-run-meta"><strong>{r.state}</strong><span>{new Date(r.started_at).toLocaleString("es-ES")}</span></div>
    {r.report&&<ReportMarkdown content={r.report}/>}

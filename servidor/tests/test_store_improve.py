@@ -96,9 +96,13 @@ def test_confirm_pending_si_ejecuta():
         "org": "o",
         "until": 9e12,
     }
-    with patch.object(company, "act", return_value={"ok": True, "hecho": True, "resumen": "Hecho mejora."}):
+    with patch.object(company, "act", return_value={"ok": True, "hecho": True, "resumen": "Hecho mejora."}), \
+         patch("app.eliot_office_spawn.spawn_and_start", return_value={
+             "task_id": "t1", "execution_started": True, "run_status": "completed", "reason": None,
+         }):
         text = improve.confirm_pending(notifier, "sí")
     assert text and text.startswith("✅") and notifier.improve_pending is None
+    assert "encargo arrancado" in text
 
 
 def test_confirm_pending_cancela_con_otro_texto():

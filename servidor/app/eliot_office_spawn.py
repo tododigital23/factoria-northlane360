@@ -1,0 +1,227 @@
+"""Crear y arrancar encargos de oficina desde caminos sin JWT (Telegram/mejora).
+
+Usa conexión admin (row_security off) como las rutinas; luego el borrador automático
+con el subject del propietario de la empresa.
+"""
+from __future__ import annotations
+
+from uuid import UUID, uuid4
+
+
+def _admin():
+    from app.eliot_store_feed import _admin_connect
+    return _admin_connect()
+
+
+def owner_subject(organization_id: str | UUID) -> str | None:
+    conn = _admin()
+    if not conn:
+        return None
+    try:
+        with conn:
+            row = conn.execute(
+                """SELECT u.external_subject
+                   FROM eliot.organization_memberships m
+                   JOIN eliot.users u ON u.id=m.user_id
+                   WHERE m.organization_id=%s AND m.status='active' AND m.role='owner'
+                   LIMIT 1""",
+                (str(organization_id),),
+            ).fetchone()
+            return row[0] if row and isinstance(row[0], str) and row[0].strip() else None
+    except Exception as exc:
+        print("office_spawn: owner_subject FALLÓ:", type(exc).__name__, flush=True)
+        return None
+
+
+def pick_idle_worker(organization_id: str | UUID) -> tuple[str, str] | None:
+    """(worker_id, department_id) prefer idle; fallback any non-inactive."""
+    conn = _admin()
+    if not conn:
+        return None
+    try:
+        with conn:
+            rows = conn.execute(
+                """SELECT id::text, department_id::text, operating_state
+                   FROM eliot.ai_workers
+                   WHERE organization_id=%s
+                   ORDER BY CASE operating_state WHEN 'idle' THEN 0 WHEN 'working' THEN 1 ELSE 2 END,
+                            display_name ASC
+                   LIMIT 20""",
+                (str(organization_id),),
+            ).fetchall()
+        idle = next((r for r in rows if r[2] == "idle"), None)
+        if idle:
+            return idle[0], idle[1]
+        any_ok = next((r for r in rows if r[2] != "inactive"), None)
+        if any_ok:
+            return any_ok[0], any_ok[1]
+        return None
+    except Exception as exc:
+        print("office_spawn: pick_worker FALLÓ:", type(exc).__name__, flush=True)
+        return None
+
+
+def create_pending_task(organization_id: str | UUID, department_id: str, worker_id: str, title: str,
+                        request_key: UUID | None = None) -> str | None:
+    title = (title or "").strip()[:180]
+    if len(title) < 3:
+        return None
+    key = request_key or uuid4()
+    conn = _admin()
+    if not conn:
+        return None
+    try:
+        with conn:
+            # Idempotencia por request_key si la columna existe.
+            prior = conn.execute(
+                """SELECT id::text FROM eliot.ai_tasks
+                   WHERE organization_id=%s AND request_key=%s LIMIT 1""",
+                (str(organization_id), key),
+            ).fetchone()
+            if prior:
+                return prior[0]
+            row = conn.execute(
+                """INSERT INTO eliot.ai_tasks(organization_id,department_id,assignee_worker_id,title,request_key,status)
+                   VALUES (%s,%s,%s,%s,%s,'pending')
+                   RETURNING id::text""",
+                (str(organization_id), department_id, worker_id, title, key),
+            ).fetchone()
+            if not row:
+                return None
+            task_id = row[0]
+            conn.execute(
+                """INSERT INTO eliot.ai_task_events(organization_id,task_id,worker_id,event_type,message)
+                   VALUES (%s,%s,%s,'created',%s)""",
+                (str(organization_id), task_id, worker_id,
+                 "Task created from store improve (Telegram) and queued for auto draft"),
+            )
+            return task_id
+    except Exception as exc:
+        print("office_spawn: create_task FALLÓ:", type(exc).__name__, str(exc)[:160], flush=True)
+        return None
+
+
+def spawn_and_start(organization_id: str | UUID, title: str, detail: str = "") -> dict:
+    """Crea tarea asignada + arranca borrador automático. Nunca lanza al caller."""
+    out = {"task_id": None, "execution_started": False, "reason": None, "run_status": None}
+    picked = pick_idle_worker(organization_id)
+    if not picked:
+        out["reason"] = "no_worker"
+        return out
+    worker_id, dept_id = picked
+    full_title = title.strip()[:180]
+    if detail and len(full_title) < 160:
+        extra = f" · {detail.strip()}"[: max(0, 180 - len(full_title))]
+        full_title = (full_title + extra)[:180]
+    task_id = create_pending_task(organization_id, dept_id, worker_id, full_title)
+    if not task_id:
+        out["reason"] = "create_failed"
+        return out
+    out["task_id"] = task_id
+    subject = owner_subject(organization_id)
+    if not subject:
+        out["reason"] = "no_owner_subject"
+        return out
+    # Asegurar idle si estaba working/blocked solo por estado stale: intentar auto igual.
+    try:
+        from app import eliot_auto_analysis as auto
+        # Si el worker no está idle, el approve falla; intentar forzar idle suave.
+        conn = _admin()
+        if conn:
+            with conn:
+                conn.execute(
+                    """UPDATE eliot.ai_workers SET operating_state='idle'
+                       WHERE organization_id=%s AND id=%s AND operating_state<>'inactive'""",
+                    (str(organization_id), worker_id),
+                )
+        started = auto.start_for_owner_task(organization_id, task_id, worker_id, subject)
+        out["execution_started"] = bool(started.get("execution_started"))
+        out["run_status"] = started.get("run_status")
+        out["reason"] = started.get("reason")
+        return out
+    except Exception as exc:
+        print("office_spawn: auto_analysis FALLÓ:", type(exc).__name__, flush=True)
+        out["reason"] = "auto_failed"
+        return out
+
+
+def cancel_failed_tasks_after_notice(organization_id: str | UUID, limit: int = 20) -> int:
+    """Tras avisar fallos: cancela tareas failed y las oculta del listado (status cancelled)."""
+    conn = _admin()
+    if not conn:
+        return 0
+    try:
+        with conn:
+            rows = conn.execute(
+                """UPDATE eliot.ai_tasks SET status='cancelled', updated_at=now()
+                   WHERE organization_id=%s AND status='failed'
+                   AND id IN (
+                     SELECT id FROM eliot.ai_tasks
+                     WHERE organization_id=%s AND status='failed'
+                     ORDER BY created_at ASC LIMIT %s
+                   )
+                   RETURNING id""",
+                (str(organization_id), str(organization_id), max(1, min(limit, 50))),
+            ).fetchall()
+            n = len(rows)
+            for r in rows:
+                try:
+                    conn.execute(
+                        """INSERT INTO eliot.ai_task_events(organization_id,task_id,worker_id,event_type,message)
+                           VALUES (%s,%s,NULL,'cancelled',%s)""",
+                        (str(organization_id), r[0], "Removed after failure was notified to the owner"),
+                    )
+                except Exception:
+                    pass
+            return n
+    except Exception as exc:
+        print("office_spawn: cancel_failed FALLÓ:", type(exc).__name__, flush=True)
+        return 0
+
+
+def resolve_notified_store_fallos(feed: dict, refs: list) -> int:
+    """Marca fallos avisados en store_activity_log como resueltos (si hay columna resolved_at)."""
+    if not refs or not isinstance(feed, dict):
+        return 0
+    url = feed.get("db_url") or ""
+    if not url:
+        return 0
+    try:
+        from app.eliot_company_db import _sql_engine, table_columns_safe
+        cols = table_columns_safe(url, "store_activity_log")
+        if "resolved_at" not in cols:
+            return 0
+        id_col = next((c for c in ("id", "log_id", "activity_id") if c in cols), None)
+        if not id_col:
+            return 0
+        engine, info = _sql_engine(url)
+        if not engine or info.get("engine") == "mongodb":
+            return 0
+        from sqlalchemy import text
+        ids = []
+        for ref in refs[:20]:
+            s = str(ref)
+            # refs tipo EMP-FAIL-123
+            tail = s.rsplit("-", 1)[-1]
+            if tail.isdigit():
+                ids.append(int(tail))
+            else:
+                ids.append(tail)
+        if not ids:
+            return 0
+        n = 0
+        with engine.begin() as conn:
+            for ident in ids:
+                try:
+                    conn.execute(
+                        text(f"UPDATE `store_activity_log` SET `resolved_at`=CURRENT_TIMESTAMP "
+                             f"WHERE `{id_col}`=:i AND `resolved_at` IS NULL"),
+                        {"i": ident},
+                    )
+                    n += 1
+                except Exception:
+                    continue
+        return n
+    except Exception as exc:
+        print("office_spawn: resolve_fallos FALLÓ:", type(exc).__name__, flush=True)
+        return 0

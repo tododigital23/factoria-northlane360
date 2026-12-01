@@ -75,7 +75,26 @@ def confirm_pending(notifier, text: str) -> str | None:
     if not result:
         return "No he recibido confirmación de la empresa. No doy la mejora por hecha."
     if result.get("ok") and result.get("hecho"):
-        return "✅ " + result["resumen"]
+        note = "✅ " + result["resumen"]
+        # Arrancar también el encargo en la oficina (borrador automático), no solo el log MySQL.
+        org = p.get("org")
+        pl = p.get("payload") if isinstance(p.get("payload"), dict) else {}
+        titulo = pl.get("titulo") or "Mejora de tienda"
+        detalle = pl.get("detalle") or ""
+        if org:
+            try:
+                from app import eliot_office_spawn as spawn
+                started = spawn.spawn_and_start(org, str(titulo)[:160], str(detalle)[:200])
+                if started.get("execution_started"):
+                    note += f"\n\nOficina: encargo arrancado (tarea {started.get('task_id')}, {started.get('run_status')})."
+                elif started.get("task_id"):
+                    note += f"\n\nOficina: tarea {started.get('task_id')} creada; borrador no arrancó ({started.get('reason')}). Revisa Tareas."
+                else:
+                    note += f"\n\nOficina: no pude crear el encargo ({started.get('reason')})."
+            except Exception as exc:
+                print("store_improve: spawn oficina FALLÓ:", type(exc).__name__, flush=True)
+                note += "\n\nOficina: no pude lanzar el encargo automático."
+        return note
     return "⚠️ No se ha hecho. " + result.get("resumen", "")
 
 

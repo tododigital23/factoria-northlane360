@@ -256,6 +256,16 @@ class Notifier:
             changed = prev is None or RANK[n['level']] < RANK[prev['n']['level']] or any(r not in prev['n']['refs'] for r in n['refs'])
             if changed:
                 self.send(message('new', company, n, panel)); nxt[key] = {'n': n, 'sent': now}
+                # Tras avisar fallos/pagos: resolver en tienda y quitar encargos failed de la oficina.
+                if n.get('code') in ('fallos_abiertos', 'pagos_fallidos'):
+                    try:
+                        from app import eliot_office_spawn as spawn
+                        feed = next((f for oid, _c, f in companies() if oid == org), None)
+                        if feed and n.get('refs'):
+                            spawn.resolve_notified_store_fallos(feed, list(n.get('refs') or []))
+                        spawn.cancel_failed_tasks_after_notice(org)
+                    except Exception:
+                        print('notifier: limpieza tras aviso falló', flush=True)
                 if n['level'] == 'urgente' and self.say:   # lo urgente, además, de viva voz
                     try:
                         self.say(spoken(company, n), time.strftime('%Y-%m-%d', time.gmtime(now)))

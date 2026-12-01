@@ -537,7 +537,8 @@ def organization_tasks(organization_id: __import__("uuid").UUID, authorization: 
                     cur.execute("SELECT set_config('app.verified_subject', %s, true)", (subject,))
                     cur.execute("SELECT task_id, department_id, assignee_worker_id, task_title, task_status, created_at FROM eliot.my_tasks(%s)", (organization_id,))
                     rows=cur.fetchall()
-        return [{"id":str(r[0]),"department_id":str(r[1]),"assignee_worker_id":str(r[2]) if r[2] else None,"title":r[3],"status":r[4],"created_at":r[5].isoformat()} for r in rows]
+        # Ocultar canceladas (p. ej. fallidas ya avisadas y limpiadas).
+        return [{"id":str(r[0]),"department_id":str(r[1]),"assignee_worker_id":str(r[2]) if r[2] else None,"title":r[3],"status":r[4],"created_at":r[5].isoformat()} for r in rows if r[4] != "cancelled"]
     except (psycopg.Error,OSError,RuntimeError):
         raise HTTPException(status_code=503,detail="Task service unavailable") from None
 
@@ -569,7 +570,19 @@ def create_organization_task(organization_id: UUID, body: TaskCreateRequest, aut
                     cur.execute("SELECT set_config('app.verified_subject', %s, true)",(subject,))
                     cur.execute("SELECT eliot.create_task_for_owner(%s,%s,%s,%s,%s)",(organization_id,body.department_id,body.assignee_worker_id,body.title,body.request_key))
                     task_id = cur.fetchone()[0]
-        return {"id":str(task_id),"status":"pending"}
+        auto={"execution_started":False,"run_status":None,"run_id":None,"reason":None}
+        if body.assignee_worker_id is not None:
+            try:
+                from app import eliot_auto_analysis as auto_analysis
+                auto=auto_analysis.start_for_owner_task(
+                    organization_id,task_id,body.assignee_worker_id,subject)
+            except Exception:
+                print("organizations: auto analysis falló tras create task",flush=True)
+                auto={"execution_started":False,"run_status":None,"run_id":None,"reason":"auto_failed"}
+        return {"id":str(task_id),"status":"pending",
+                "execution_started":bool(auto.get("execution_started")),
+                "run_status":auto.get("run_status"),"run_id":auto.get("run_id"),
+                "auto_reason":auto.get("reason")}
     except psycopg.errors.InsufficientPrivilege:
         raise HTTPException(status_code=403,detail="Not authorized to create tasks") from None
     except psycopg.errors.ForeignKeyViolation:
