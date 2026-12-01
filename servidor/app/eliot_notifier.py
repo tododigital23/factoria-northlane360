@@ -389,6 +389,7 @@ HELP = ('A tus órdenes, jefe. Puedes escribirme:\n'
         '• empresas — las empresas que vigilo\n'
         '• pedido ab-ORD-1234 — si ese pedido sale en algún aviso\n'
         '• mejora — propongo una mejora de sistema; solo la aplico si respondes sí\n'
+        '• mejoras — qué he tocado y aplicado últimamente en la tienda\n'
         '• ayuda — este mensaje\n'
         'También puedes preguntarme con tus palabras, por escrito o con una nota de voz: «¿cuánto se ha vendido hoy?».\n\n'
         'Este chat es solo tuyo: aquí te doy cualquier dato que necesites de tus empresas.')
@@ -451,10 +452,20 @@ def answer(notifier, text, now=None):
     if order == 'mejora':
         from app import eliot_store_improve as improve
         return improve.pick_and_arm(notifier)
+    if order == 'mejoras':
+        from app import eliot_store_improve as improve
+        from app import eliot_notifier as nt
+        blocks = []
+        for org, company, feed in nt.companies():
+            if feed.get('kind') != 'database':
+                continue
+            body = improve.list_recent_mejoras(feed)
+            blocks.append(f'{company}\n{body}')
+        return '\n\n———\n\n'.join(blocks) if blocks else 'No hay empresas con base conectada para listar mejoras.'
     return 'No he entendido esa orden. Escribe «ayuda» para ver lo que puedo hacer.'
 
 
-FIXED = ('ayuda', 'help', 'start', 'hola', 'empresas', 'estado', 'avisos', 'pedido', 'mejora')
+FIXED = ('ayuda', 'help', 'start', 'hola', 'empresas', 'estado', 'avisos', 'pedido', 'mejora', 'mejoras')
 
 
 def respond(notifier, text, chat=None):

@@ -40,12 +40,18 @@ def arm_proposal(notifier, org: str, company: str, feed: dict, proposal: dict) -
     preview = company_db.act(feed, payload)
     if not preview or not preview.get("ok"):
         return (preview or {}).get("resumen") or "No he podido preparar la mejora."
+    datos = proposal.get("datos") if isinstance(proposal.get("datos"), dict) else {}
+    before = None
+    if proposal.get("accion") == "settings_set":
+        before = read_setting_value(feed, str(datos.get("clave") or datos.get("key") or ""))
     notifier.improve_pending = {
         "feed": feed,
         "payload": {k: v for k, v in payload.items() if k != "modo"},
         "resumen": preview["resumen"],
+        "why": (proposal.get("resumen") or "").strip(),
         "company": company,
         "org": org,
+        "before": before,
         "until": __import__("time").time() + 120,
     }
     live = proposal.get("accion") in ("settings_set", "ftp_patch")
@@ -86,10 +92,23 @@ def confirm_pending(notifier, text: str) -> str | None:
     if not result:
         return "No he recibido confirmación de la empresa. No doy la mejora por hecha."
     if result.get("ok") and result.get("hecho"):
-        note = "✅ " + result["resumen"]
+        pl = p.get("payload") if isinstance(p.get("payload"), dict) else {}
+        company = str(p.get("company") or "Tienda")
+        note = format_applied_report(
+            company=company,
+            payload=pl,
+            result=result,
+            why=str(p.get("why") or ""),
+            before=p.get("before"),
+            feed=p.get("feed") if isinstance(p.get("feed"), dict) else None,
+        )
+        # Auditoría en eliot_mejora_log también para settings/FTP.
+        try:
+            log_applied_change(p.get("feed") if isinstance(p.get("feed"), dict) else {}, pl, result)
+        except Exception as exc:
+            print("store_improve: audit log FALLÓ:", type(exc).__name__, flush=True)
         # Arrancar también el encargo en la oficina (borrador automático).
         org = p.get("org")
-        pl = p.get("payload") if isinstance(p.get("payload"), dict) else {}
         titulo, detalle = _office_title_from_payload(pl)
         if org:
             try:
@@ -178,6 +197,136 @@ def _office_title_from_payload(pl: dict) -> tuple[str, str]:
     titulo = pl.get("titulo") or "Mejora de tienda"
     detalle = pl.get("detalle") or ""
     return str(titulo)[:160], str(detalle)[:200]
+
+
+def format_applied_report(
+    *,
+    company: str,
+    payload: dict,
+    result: dict,
+    why: str = "",
+    before=None,
+    feed: dict | None = None,
+) -> str:
+    """Mensaje Telegram: qué se ha tocado y qué mejora aporta."""
+    accion = payload.get("accion")
+    lines = [f"✅ Mejora aplicada · {company}"]
+    if why:
+        lines.append("")
+        lines.append("Motivo:")
+        lines.append(why[:400])
+    lines.append("")
+    lines.append("Qué he tocado:")
+    if accion == "settings_set":
+        clave = str(payload.get("clave") or payload.get("key") or "?")
+        valor = str(payload.get("valor") or payload.get("value") or "")
+        after = read_setting_value(feed, clave) if feed else valor
+        if after is None:
+            after = valor
+        prev = "∅" if before in (None, "") else str(before)[:120]
+        lines.append(f"• Settings «{clave}»")
+        lines.append(f"  Antes: {prev}")
+        lines.append(f"  Ahora: {str(after)[:200]}")
+        lines.append("")
+        lines.append("Qué ha mejorado:")
+        lines.append(_settings_benefit(clave, str(after)[:200]))
+    elif accion == "ftp_patch":
+        ruta = str(payload.get("ruta") or payload.get("path") or "?")
+        backup = result.get("backup") or (result.get("resumen") or "")
+        contenido = str(payload.get("contenido") or payload.get("content") or "")
+        preview = " ".join(contenido.strip().split())[:160]
+        lines.append(f"• Fichero FTP «{ruta}» (con copia .bak si existía)")
+        if isinstance(backup, str) and "bak" in backup.lower():
+            lines.append(f"  {backup[:160]}")
+        if preview:
+            lines.append(f"  Vista previa: {preview}…")
+        lines.append("")
+        lines.append("Qué ha mejorado:")
+        lines.append("Plantilla/aviso en hosting listo para unificar respuestas o copy de atención.")
+    else:
+        titulo = str(payload.get("titulo") or "mejora")
+        detalle = str(payload.get("detalle") or "")
+        lines.append(f"• Log de seguimiento «{titulo}»")
+        if detalle:
+            lines.append(f"  Detalle: {detalle[:200]}")
+        lines.append("")
+        lines.append("Qué ha mejorado:")
+        lines.append("Queda registrado para seguimiento; aún no cambia settings ni ficheros de la tienda.")
+    api = (result.get("resumen") or "").strip()
+    if api:
+        lines.append("")
+        lines.append(f"Confirmación sistema: {api[:200]}")
+    return "\n".join(lines)
+
+
+def _settings_benefit(clave: str, valor: str) -> str:
+    tips = {
+        "chat_auto_reply": "El chat puede responder al instante mientras atiendes la cola.",
+        "chat_enabled": "El canal de chat queda activo para el cliente.",
+        "support_hours": "El cliente ve un horario de soporte claro.",
+        "checkout_message": "El checkout orienta mejor si hay fricción o fallo de pago.",
+        "store_notice": "Hay un aviso visible en tienda sobre la incidencia en curso.",
+        "store_notice_enabled": "El aviso de tienda queda visible para el cliente.",
+        "home_banner": "La portada comunica mejor el mensaje operativo.",
+        "auto_renew_hint": "Renovaciones con pista más clara para el cliente.",
+    }
+    if clave in tips:
+        return tips[clave]
+    return f"Ajuste de «{clave}» aplicado ({valor[:80]})."
+
+
+def log_applied_change(feed: dict, payload: dict, result: dict) -> None:
+    """Guarda en eliot_mejora_log un resumen de lo aplicado (también settings/FTP)."""
+    accion = payload.get("accion")
+    if accion == "tarea_mejora":
+        return  # apply_tarea_mejora ya escribe el log
+    if accion == "settings_set":
+        clave = str(payload.get("clave") or payload.get("key") or "setting")
+        valor = str(payload.get("valor") or payload.get("value") or "")
+        titulo = f"Aplicado settings:{clave}"[:120]
+        detalle = f"{clave}={valor}"[:500]
+    elif accion == "ftp_patch":
+        ruta = str(payload.get("ruta") or payload.get("path") or "fichero")
+        titulo = f"Aplicado ftp:{ruta}"[:120]
+        detalle = (result.get("resumen") or ruta)[:500]
+    else:
+        return
+    url = feed.get("db_url") or ""
+    if not url:
+        return
+    from app.eliot_company_db import _sql_engine
+    engine, info = _sql_engine(url)
+    if not engine or info.get("engine") == "mongodb":
+        return
+    _insert_mejora_dedicated(engine, titulo, detalle)
+
+
+def list_recent_mejoras(feed: dict, limit: int = 8) -> str:
+    """Últimos cambios registrados en eliot_mejora_log para Telegram «mejoras»."""
+    url = feed.get("db_url") or ""
+    if not url:
+        return "No hay base de tienda conectada para listar mejoras."
+    try:
+        from app.eliot_company_db import run_select
+        rows = run_select(
+            url,
+            "SELECT title AS t, detail AS d, created_at AS c "
+            "FROM eliot_mejora_log ORDER BY created_at DESC LIMIT 8",
+        )
+    except Exception:
+        rows = []
+    if not rows:
+        return (
+            "Aún no hay mejoras registradas en eliot_mejora_log. "
+            "Cuando confirmes un «sí», aquí verás qué se tocó."
+        )
+    lines = ["🛠 Últimas mejoras aplicadas:"]
+    for row in rows[: max(1, min(limit, 8))]:
+        t = str(row.get("t") or "")[:80]
+        d = str(row.get("d") or "")[:120]
+        c = str(row.get("c") or "")[:19]
+        lines.append(f"• {c} — {t}" + (f"\n  {d}" if d else ""))
+    return "\n".join(lines)
 
 
 def read_setting_value(feed: dict | None, key: str) -> str | None:
@@ -514,7 +663,13 @@ def apply_ftp_patch(feed: dict, payload: dict) -> dict:
     )
     if not result.get("ok"):
         return {"ok": False, "hecho": False, "resumen": result.get("resumen") or "FTP fallo."}
-    return {"ok": True, "hecho": True, "resumen": result["resumen"]}
+    return {
+        "ok": True,
+        "hecho": True,
+        "resumen": result["resumen"],
+        "backup": result.get("backup"),
+        "path": result.get("path"),
+    }
 
 
 _MEJORA_DDL = (

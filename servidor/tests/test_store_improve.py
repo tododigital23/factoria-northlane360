@@ -135,17 +135,38 @@ def test_confirm_pending_si_ejecuta():
         "feed": feed,
         "payload": {"accion": "tarea_mejora", "titulo": "Revisar chat", "detalle": "ok"},
         "resumen": "previa",
+        "why": "Hay chats pendientes",
         "company": "Tienda",
         "org": "o",
         "until": 9e12,
     }
     with patch.object(company, "act", return_value={"ok": True, "hecho": True, "resumen": "Hecho mejora."}), \
+         patch.object(improve, "log_applied_change"), \
          patch("app.eliot_office_spawn.spawn_and_start", return_value={
              "task_id": "t1", "execution_started": True, "run_status": "completed", "reason": None,
          }):
         text = improve.confirm_pending(notifier, "sí")
     assert text and text.startswith("✅") and notifier.improve_pending is None
+    assert "Qué he tocado" in text and "Qué ha mejorado" in text
     assert "encargo arrancado" in text
+
+
+def test_format_applied_report_settings():
+    feed = {"db_url": "x"}
+    with patch.object(improve, "read_setting_value", return_value="on"):
+        text = improve.format_applied_report(
+            company="Digital",
+            payload={"accion": "settings_set", "clave": "chat_auto_reply", "valor": "on"},
+            result={"ok": True, "hecho": True, "resumen": "Settings actualizado: chat_auto_reply."},
+            why="Chats pendientes",
+            before="off",
+            feed=feed,
+        )
+    assert "Qué he tocado" in text
+    assert "chat_auto_reply" in text
+    assert "Antes: off" in text
+    assert "Ahora: on" in text
+    assert "Qué ha mejorado" in text
 
 
 def test_confirm_pending_cancela_con_otro_texto():
