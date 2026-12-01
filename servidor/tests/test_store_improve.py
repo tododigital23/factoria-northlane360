@@ -38,6 +38,32 @@ def test_draft_proposals_desde_avisos():
     assert "chats" in props[0]["resumen"].lower() or "Atención" in props[0]["titulo"]
 
 
+def test_draft_proposals_acepta_claves_es_de_company_db():
+    summary = {
+        "agentes": [{
+            "id": "chats", "nombre": "Vigilante de atención", "estado": "alerta",
+            "avisos": [{"clave": "chats_pendientes", "titulo": "1 chat pendiente"}],
+        }],
+    }
+    props = improve.draft_proposals(summary, "Digital services llc")
+    assert props and props[0]["datos"]["titulo"].startswith("Revisar chats")
+
+
+def test_apply_tarea_mejora_crea_eliot_mejora_log(tmp_path):
+    db = tmp_path / "shop.sqlite"
+    url = "sqlite:///" + str(db)
+    feed = {"db_url": url}
+    with patch.object(improve, "writes_enabled", return_value=True):
+        out = improve.apply_tarea_mejora(feed, {"titulo": "Revisar chats abiertos y plantillas", "detalle": "aviso"})
+    assert out["ok"] is True and out["hecho"] is True
+    assert "eliot_mejora_log" in out["resumen"]
+    from sqlalchemy import create_engine, text
+    eng = create_engine(url)
+    with eng.connect() as c:
+        n = c.execute(text("SELECT COUNT(*) FROM eliot_mejora_log")).scalar()
+    assert n == 1
+
+
 def test_custom_actions_requieren_writes(monkeypatch):
     monkeypatch.delenv("ELIOT_COMPANY_DB_WRITES", raising=False)
     assert improve.custom_improve_actions() == {}

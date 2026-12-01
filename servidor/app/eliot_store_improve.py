@@ -141,17 +141,23 @@ def draft_proposals(summary: dict | None, company: str) -> list[dict]:
     """Hasta 3 propuestas tipadas a partir del resumen de vigilancia (sin LLM)."""
     if not isinstance(summary, dict):
         return []
-    agents = summary.get("agents") if isinstance(summary.get("agents"), list) else []
+    # company_db.summary usa claves ES; otros feeds pueden traer EN.
+    agents = summary.get("agents") if isinstance(summary.get("agents"), list) else None
+    if agents is None:
+        agents = summary.get("agentes") if isinstance(summary.get("agentes"), list) else []
     out: list[dict] = []
     for agent in agents:
         if not isinstance(agent, dict):
             continue
-        state = agent.get("state")
-        name = agent.get("name") or agent.get("id") or "agente"
-        notices = agent.get("notices") if isinstance(agent.get("notices"), list) else []
+        state = agent.get("state") or agent.get("estado")
+        name = agent.get("name") or agent.get("nombre") or agent.get("id") or "agente"
+        notices = agent.get("notices") if isinstance(agent.get("notices"), list) else None
+        if notices is None:
+            notices = agent.get("avisos") if isinstance(agent.get("avisos"), list) else []
         if state in ("aviso", "alerta") and notices:
-            code = notices[0].get("code") if isinstance(notices[0], dict) else None
-            title = (notices[0].get("title") if isinstance(notices[0], dict) else None) or "Aviso abierto"
+            first = notices[0] if isinstance(notices[0], dict) else {}
+            code = first.get("code") or first.get("clave")
+            title = first.get("title") or first.get("titulo") or "Aviso abierto"
             if code == "chats_pendientes" or "atencion" in str(name).lower() or "atención" in str(name).lower():
                 out.append({
                     "accion": "tarea_mejora",
@@ -286,6 +292,63 @@ def apply_ftp_patch(feed: dict, payload: dict) -> dict:
     return {"ok": True, "hecho": True, "resumen": result["resumen"]}
 
 
+_MEJORA_DDL = (
+    "CREATE TABLE IF NOT EXISTS eliot_mejora_log ("
+    "id VARCHAR(36) NOT NULL PRIMARY KEY,"
+    "title VARCHAR(120) NOT NULL,"
+    "detail VARCHAR(500) NULL,"
+    "created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP"
+    ")"
+)
+
+
+def _insert_mejora_dedicated(engine, titulo: str, detalle: str) -> None:
+    """Tabla propia: evita depender de columnas NOT NULL ajenas en store_activity_log."""
+    from sqlalchemy import text
+    rid = str(uuid4())
+    with engine.begin() as conn:
+        conn.execute(text(_MEJORA_DDL))
+        conn.execute(
+            text("INSERT INTO eliot_mejora_log (id, title, detail) VALUES (:id, :t, :d)"),
+            {"id": rid, "t": titulo[:120], "d": (detalle or "")[:500] or None},
+        )
+
+
+def _insert_store_activity_log(engine, url: str, titulo: str, detalle: str) -> None:
+    from sqlalchemy import text
+    from app.eliot_company_db import table_columns_safe
+    cols = table_columns_safe(url, "store_activity_log")
+    if not cols:
+        raise RuntimeError("store_activity_log_sin_columnas")
+    msg_col = next((c for c in ("message", "detail", "body", "description", "text") if c in cols), None)
+    title_col = next((c for c in ("title", "action", "event", "type") if c in cols), None)
+    if not (msg_col or title_col):
+        raise RuntimeError("store_activity_log_sin_campos_texto")
+    fields: list[str] = []
+    params: dict = {"t": titulo[:120], "d": (detalle or "")[:500]}
+    if title_col:
+        fields.append(f"`{title_col}`")
+    if msg_col:
+        fields.append(f"`{msg_col}`")
+    # Rellenar columnas frecuentes NOT NULL si existen.
+    if "created_at" in cols:
+        fields.append("`created_at`")
+    if "updated_at" in cols:
+        fields.append("`updated_at`")
+    vals: list[str] = []
+    if title_col:
+        vals.append(":t")
+    if msg_col:
+        vals.append(":d")
+    if "created_at" in cols:
+        vals.append("CURRENT_TIMESTAMP")
+    if "updated_at" in cols:
+        vals.append("CURRENT_TIMESTAMP")
+    sql = f"INSERT INTO `store_activity_log` ({', '.join(fields)}) VALUES ({', '.join(vals)})"
+    with engine.begin() as conn:
+        conn.execute(text(sql), params)
+
+
 def apply_tarea_mejora(feed: dict, payload: dict) -> dict:
     titulo = payload.get("titulo") or "Tarea de mejora"
     detalle = payload.get("detalle") or payload.get("detail") or ""
@@ -293,44 +356,33 @@ def apply_tarea_mejora(feed: dict, payload: dict) -> dict:
         return {"ok": False, "hecho": False, "resumen": "Titulo de tarea no valido."}
     detalle = str(detalle)[:500]
     url = feed.get("db_url") or ""
-    from app.eliot_company_db import _sql_engine, table_columns_safe
-    cols = table_columns_safe(url, "store_activity_log")
-    wrote = False
-    if cols:
-        msg_col = next((c for c in ("message", "detail", "body", "description", "text") if c in cols), None)
-        title_col = next((c for c in ("title", "action", "event", "type") if c in cols), None)
-        engine, info = _sql_engine(url)
-        if info["engine"] != "mongodb" and (msg_col or title_col):
-            from sqlalchemy import text
-            fields, params = [], {"t": titulo.strip()[:120], "d": detalle, "rid": str(uuid4())}
-            if title_col:
-                fields.append(title_col)
-            if msg_col:
-                fields.append(msg_col)
-            try:
-                cols_sql = ", ".join(fields)
-                vals = []
-                if title_col:
-                    vals.append(":t")
-                if msg_col:
-                    vals.append(":d")
-                with engine.begin() as conn:
-                    conn.execute(text(f"INSERT INTO store_activity_log ({cols_sql}) VALUES ({', '.join(vals)})"), params)
-                wrote = True
-            except Exception as exc:
-                print("store_improve: tarea_mejora FALLÓ:", type(exc).__name__, flush=True)
-                return {
-                    "ok": False,
-                    "hecho": False,
-                    "resumen": f"No pude escribir en store_activity_log ({type(exc).__name__}).",
-                }
-    if wrote:
-        return {"ok": True, "hecho": True, "resumen": f"Tarea de mejora registrada en la base: {titulo.strip()}."}
+    from app.eliot_company_db import _sql_engine
+    engine, info = _sql_engine(url)
+    if not engine or info.get("engine") == "mongodb":
+        return {"ok": False, "hecho": False, "resumen": "Esta base no admite escritura SQL de mejoras."}
+    title = titulo.strip()
+    errors: list[str] = []
+    # 1) Tabla dedicada (fiable en hosting custom).
+    try:
+        _insert_mejora_dedicated(engine, title, detalle)
+        return {"ok": True, "hecho": True, "resumen": f"Tarea de mejora registrada en eliot_mejora_log: {title}."}
+    except Exception as exc:
+        hint = str(exc).split("\n", 1)[0].strip()[:120]
+        print("store_improve: eliot_mejora_log FALLÓ:", type(exc).__name__, hint, flush=True)
+        errors.append(f"eliot_mejora_log:{type(exc).__name__}")
+    # 2) Fallback al log de la tienda si existe.
+    try:
+        _insert_store_activity_log(engine, url, title, detalle)
+        return {"ok": True, "hecho": True, "resumen": f"Tarea de mejora registrada en store_activity_log: {title}."}
+    except Exception as exc:
+        hint = str(exc).split("\n", 1)[0].strip()[:120]
+        print("store_improve: store_activity_log FALLÓ:", type(exc).__name__, hint, flush=True)
+        errors.append(f"store_activity_log:{type(exc).__name__}")
     return {
         "ok": False,
         "hecho": False,
         "resumen": (
-            f"No hay tabla store_activity_log usable en la base hosting para «{titulo.strip()}». "
-            "Crea esa tabla o usa settings_set/ftp_patch. No doy la mejora por aplicada."
+            f"No pude registrar «{title}» en la base hosting ({', '.join(errors) or 'sin detalle'}). "
+            "Revisa que el usuario MySQL tenga CREATE/INSERT o prueba settings_set/ftp_patch."
         ),
     }
