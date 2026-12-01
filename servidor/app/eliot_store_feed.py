@@ -192,6 +192,13 @@ def _watchers_custom(db_url: str, prefix: str) -> list[dict]:
     return out
 
 
+def _orders_day_where(when: str, status: str | None) -> str:
+    where = f"DATE({when})=CURDATE()"
+    if status:
+        where += f" AND {status} NOT IN ('cancelled','canceled','failed','fallido','refunded')"
+    return where
+
+
 def _queries_custom(db_url: str) -> dict:
     ocols = table_columns(db_url, "orders")
     money = _pick_col(
@@ -204,16 +211,154 @@ def _queries_custom(db_url: str) -> dict:
     status = _pick_col(ocols, "status", "order_status", "state")
     if not money or not when:
         return {}
-    where = f"DATE({when})=CURDATE()"
-    if status:
-        where += f" AND {status} NOT IN ('cancelled','canceled','failed','fallido','refunded')"
+    where = _orders_day_where(when, status)
     # CAST: columnas VARCHAR/DECIMAL; SUM en MySQL suele devolver Decimal.
+    # altas/renovaciones las arma fetch_ventas_custom (varias consultas).
     return {
         "ventas": (
             f"SELECT COUNT(*) AS cobros, "
             f"COALESCE(SUM(CAST({money} AS DECIMAL(12,2))),0) AS importe_eur "
             f"FROM orders WHERE {where}"
         )
+    }
+
+
+def _num_row(row: dict | None) -> dict:
+    if not isinstance(row, dict):
+        return {"cobros": 0, "importe_eur": 0.0}
+    cobros, money = row.get("cobros"), row.get("importe_eur")
+    try:
+        c = int(cobros) if cobros is not None else 0
+    except (TypeError, ValueError):
+        c = 0
+    try:
+        m = float(money) if money is not None else 0.0
+    except (TypeError, ValueError):
+        m = 0.0
+    return {"cobros": max(0, c), "importe_eur": max(0.0, m)}
+
+
+def fetch_ventas_custom(db_url: str) -> dict | None:
+    """Ventas de hoy con altas (cliente/pedido nuevo) y renovaciones si se pueden inferir."""
+    if not db_url:
+        return None
+    from app.eliot_company_db import run_select
+    ocols = table_columns(db_url, "orders")
+    money = _pick_col(
+        ocols,
+        "total", "total_amount", "amount", "grand_total", "importe", "price",
+        "total_price", "order_total", "paid_amount", "payment_amount", "total_paid",
+        "monto", "valor",
+    )
+    when = _pick_col(ocols, "created_at", "paid_at", "updated_at", "date", "order_date")
+    status = _pick_col(ocols, "status", "order_status", "state")
+    if not money or not when:
+        return None
+    where = _orders_day_where(when, status)
+    money_expr = f"CAST({money} AS DECIMAL(12,2))"
+    try:
+        base_rows = run_select(
+            db_url,
+            f"SELECT COUNT(*) AS cobros, COALESCE(SUM({money_expr}),0) AS importe_eur "
+            f"FROM orders WHERE {where}",
+        )
+    except Exception:
+        return None
+    base = _num_row(base_rows[0] if base_rows else None)
+    altas = {"cobros": 0, "importe_eur": 0.0}
+    renov = {"cobros": 0, "importe_eur": 0.0}
+
+    kind = _pick_col(ocols, "tipo", "type", "order_type", "kind", "category", "plan_type")
+    flag = _pick_col(ocols, "is_renewal", "renewal", "is_renovation", "renovacion")
+    cust = _pick_col(ocols, "user_id", "customer_id", "client_id", "cliente_id", "buyer_id", "account_id")
+    split_ok = False
+
+    try:
+        if flag:
+            ren_rows = run_select(
+                db_url,
+                f"SELECT COUNT(*) AS cobros, COALESCE(SUM({money_expr}),0) AS importe_eur FROM orders "
+                f"WHERE {where} AND ({flag}=1 OR {flag}=TRUE OR LOWER(CAST({flag} AS CHAR)) "
+                f"IN ('1','true','yes','si','sí'))",
+            )
+            renov = _num_row(ren_rows[0] if ren_rows else None)
+            altas = {
+                "cobros": max(0, base["cobros"] - renov["cobros"]),
+                "importe_eur": max(0.0, round(base["importe_eur"] - renov["importe_eur"], 2)),
+            }
+            split_ok = True
+        elif kind:
+            ren_rows = run_select(
+                db_url,
+                f"SELECT COUNT(*) AS cobros, COALESCE(SUM({money_expr}),0) AS importe_eur FROM orders "
+                f"WHERE {where} AND LOWER(CAST({kind} AS CHAR)) IN "
+                f"('renewal','renovacion','renovación','renovar','renew','recompra','recurrent')",
+            )
+            alta_rows = run_select(
+                db_url,
+                f"SELECT COUNT(*) AS cobros, COALESCE(SUM({money_expr}),0) AS importe_eur FROM orders "
+                f"WHERE {where} AND LOWER(CAST({kind} AS CHAR)) IN "
+                f"('new','alta','nuevo','nueva','signup','register','first','primera')",
+            )
+            renov = _num_row(ren_rows[0] if ren_rows else None)
+            altas = _num_row(alta_rows[0] if alta_rows else None)
+            if altas["cobros"] or renov["cobros"]:
+                if altas["cobros"] == 0 and renov["cobros"] <= base["cobros"]:
+                    altas = {
+                        "cobros": max(0, base["cobros"] - renov["cobros"]),
+                        "importe_eur": max(0.0, round(base["importe_eur"] - renov["importe_eur"], 2)),
+                    }
+                split_ok = True
+        if not split_ok and cust:
+            # Primera compra del cliente hoy = alta; si ya compró antes = renovación.
+            st = ""
+            if status:
+                st = f" AND o.{status} NOT IN ('cancelled','canceled','failed','fallido','refunded')"
+            day = f"DATE(o.{when})=CURDATE()"
+            o_money = f"CAST(o.{money} AS DECIMAL(12,2))"
+            alta_sql = (
+                f"SELECT COUNT(*) AS cobros, COALESCE(SUM({o_money}),0) AS importe_eur "
+                f"FROM orders o WHERE {day}{st} AND NOT EXISTS ("
+                f" SELECT 1 FROM orders p WHERE p.{cust}=o.{cust} AND DATE(p.{when}) < CURDATE())"
+            )
+            ren_sql = (
+                f"SELECT COUNT(*) AS cobros, COALESCE(SUM({o_money}),0) AS importe_eur "
+                f"FROM orders o WHERE {day}{st} AND EXISTS ("
+                f" SELECT 1 FROM orders p WHERE p.{cust}=o.{cust} AND DATE(p.{when}) < CURDATE())"
+            )
+            altas = _num_row((run_select(db_url, alta_sql) or [None])[0])
+            renov = _num_row((run_select(db_url, ren_sql) or [None])[0])
+            split_ok = True
+        if not split_ok:
+            # Sin cliente en orders: altas = altas en users/customers creados hoy.
+            for table in ("users", "customers", "clients", "clientes"):
+                if not _table_alive(db_url, table):
+                    continue
+                ucols = table_columns(db_url, table)
+                uwhen = _pick_col(ucols, "created_at", "registered_at", "signup_at", "date", "created")
+                if not uwhen:
+                    continue
+                urows = run_select(
+                    db_url,
+                    f"SELECT COUNT(*) AS cobros FROM {table} WHERE DATE({uwhen})=CURDATE()",
+                )
+                n = int((urows[0] or {}).get("cobros") or 0) if urows else 0
+                if n > 0:
+                    altas = {"cobros": n, "importe_eur": 0.0}
+                    renov = {
+                        "cobros": max(0, base["cobros"] - n),
+                        "importe_eur": base["importe_eur"],
+                    }
+                break
+    except Exception:
+        pass
+
+    return {
+        "periodo": "hoy",
+        "cobros": base["cobros"],
+        "importe_eur": base["importe_eur"],
+        "altas": altas,
+        "renovaciones": renov,
     }
 
 

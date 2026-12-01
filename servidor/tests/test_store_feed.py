@@ -89,6 +89,52 @@ def test_watchers_custom_usa_chat_y_activity(monkeypatch):
     assert "store_activity_log" in watchers[2]["sql"]
 
 
+def test_fetch_ventas_custom_parte_altas_y_renovaciones_por_cliente(monkeypatch):
+    monkeypatch.setattr(store, "table_columns", lambda _u, t: {
+        "id", "user_id", "status", "created_at", "total",
+    } if t == "orders" else set())
+    calls = []
+
+    def fake_select(_url, sql, params=None):
+        calls.append(sql)
+        if "NOT EXISTS" in sql:
+            return [{"cobros": 2, "importe_eur": 100}]
+        if "EXISTS" in sql and "NOT EXISTS" not in sql:
+            return [{"cobros": 1, "importe_eur": 50}]
+        return [{"cobros": 3, "importe_eur": 150}]
+
+    monkeypatch.setattr("app.eliot_company_db.run_select", fake_select)
+    out = store.fetch_ventas_custom("mysql://u:p@h/db")
+    assert out["cobros"] == 3 and out["importe_eur"] == 150
+    assert out["altas"] == {"cobros": 2, "importe_eur": 100.0}
+    assert out["renovaciones"] == {"cobros": 1, "importe_eur": 50.0}
+    assert any("NOT EXISTS" in s for s in calls)
+
+
+def test_fetch_ventas_custom_usa_flag_is_renewal(monkeypatch):
+    monkeypatch.setattr(store, "table_columns", lambda _u, t: {
+        "id", "is_renewal", "created_at", "amount",
+    } if t == "orders" else set())
+
+    def fake_select(_url, sql, params=None):
+        if "is_renewal" in sql:
+            return [{"cobros": 1, "importe_eur": 80}]
+        return [{"cobros": 3, "importe_eur": 200}]
+
+    monkeypatch.setattr("app.eliot_company_db.run_select", fake_select)
+    out = store.fetch_ventas_custom("mysql://u:p@h/db")
+    assert out["altas"]["cobros"] == 2 and out["renovaciones"]["cobros"] == 1
+    assert out["altas"]["importe_eur"] == 120.0
+
+
+def test_company_db_ventas_custom_usa_fetch_shaped(monkeypatch):
+    from app import eliot_company_db as cdb
+    shaped = {"periodo": "hoy", "cobros": 2, "importe_eur": 300, "altas": {"cobros": 2, "importe_eur": 300}, "renovaciones": {"cobros": 0, "importe_eur": 0}}
+    monkeypatch.setattr(store, "fetch_ventas_custom", lambda _u: shaped)
+    feed = {"db_url": "mysql://u:p@h/db", "store_profile": "custom", "queries": {}}
+    assert cdb.query(feed, "ventas", {"periodo": "hoy"}) == shaped
+
+
 def test_profile_for_detecta_woo_en_etiqueta():
     assert store.profile_for(str(uuid4()), "WooCommerce producción") == "woocommerce"
     assert store.profile_for(str(uuid4()), "PrestaShop demo") == "prestashop"

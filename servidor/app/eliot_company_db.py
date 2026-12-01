@@ -277,6 +277,11 @@ def summary(feed):
 
 def query(feed, kind, params):
     url = feed.get("db_url") or ""
+    if kind == "ventas" and feed.get("store_profile") == "custom":
+        from app.eliot_store_feed import fetch_ventas_custom
+        shaped = fetch_ventas_custom(url)
+        if shaped is not None:
+            return shaped
     catalog = _queries(feed)
     sql = catalog.get(kind)
     if not sql:
