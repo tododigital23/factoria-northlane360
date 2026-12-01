@@ -759,7 +759,18 @@ def eliot_company_chat(
             try:
                 from app import eliot_freddy_chat
                 owned = [r[0] for r in authorized if r[2] == "owner"]
-                freddy = eliot_freddy_chat.web_answer(subject, organization_id, owned, body.question, result.get("answer"))
+                # Hechos de oficina estructurados (no el texto del router local, que dice «no ejecuta»).
+                pending_n = sum(1 for t in tasks if t.get("status") == "pending")
+                blocked_n = sum(1 for t in tasks if t.get("status") == "blocked")
+                running_n = sum(1 for t in tasks if t.get("status") == "running")
+                office = {
+                    "empresa": company[1],
+                    "departamentos": [d["name"] for d in departments],
+                    "tareas": [{"titulo": t["title"], "estado": t["status"]} for t in tasks[:40]],
+                    "conteos": {"pendientes": pending_n, "bloqueadas": blocked_n, "en_ejecucion": running_n, "muestra": len(tasks)},
+                    "actividad": [{"tipo": a.get("event_type"), "tarea": a.get("task_title")} for a in activity[:20]],
+                }
+                freddy = eliot_freddy_chat.web_answer(subject, organization_id, owned, body.question, office)
             except Exception:
                 freddy = None
             if freddy:

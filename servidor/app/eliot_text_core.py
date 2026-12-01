@@ -19,6 +19,7 @@ def choose_intents(question: str, context_intent: str | None = None) -> list[str
     if any(x in q for x in (
         "crea ", "crear ", "borra ", "elimina ", "ejecuta ", "activa ",
         "cancela ", "asigna ", "modifica ", "envia ", "cambia ",
+        "aplica ", "aplicar ", "hazlo", "mejora la", "arranca ",
     )):
         return ["action"]
 
@@ -68,9 +69,10 @@ def answer(question: str, organization_name: str, departments: list, workers: li
     replies: list[str] = []
     for intent in intents:
         if intent == "action":
-            reply = ("Puedo consultar información de " + organization_name +
-              ", pero este chat todavía no ejecuta órdenes. Para crear o gestionar tareas utiliza "
-              "el apartado Tareas. No he modificado ningún dato.")
+            reply = ("Para " + organization_name +
+              ", el Director virtual (Freddy) puede proponer mejoras de tienda y encargos de oficina; "
+              "confírmalos con «sí» o «hazlo». También puedes usar Tareas o Telegram «mejora». "
+              "Esta respuesta local no ha modificado ningún dato.")
         elif intent == "blocked":
             if not blocked:
                 reply = ("Entre las tareas consultadas de " + organization_name +

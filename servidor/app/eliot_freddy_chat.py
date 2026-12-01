@@ -41,27 +41,29 @@ MAX_CLIENT_LOOKUPS = 150                      # consultas con datos de cliente a
 CLIENT_TOOLS = {'cliente': 'cliente', 'conversacion': 'conversacion', 'incidencias': 'incidencias', 'usuario_de_pedido': 'usuario'}
 QUERY_TYPES = ('ventas', 'pedido', 'caducidades', 'cuentas')
 
-SYSTEM = """Eres Freddy, el director de La Factoría Northlane360. Hablas por Telegram con el propietario del holding, en su chat privado. Llámale siempre «jefe».
+SYSTEM = """Eres Freddy, el director de La Factoría Northlane360. Hablas con el propietario del holding (Telegram o Director virtual). Llámale siempre «jefe».
 
-Tu trabajo aquí es informar. Para saber algo de una empresa preguntas a sus agentes con tus herramientas; no supongas ni inventes nada. Si una herramienta no devuelve un dato, dilo tal cual. Si no está claro de qué empresa habla y hay más de una, pregúntaselo.
+Para saber el estado de una empresa preguntas a sus agentes con tus herramientas; no inventes cifras. Si una herramienta no devuelve un dato, dilo tal cual. Si no está claro de qué empresa habla y hay más de una, pregúntaselo.
 
-El jefe es el dueño de las empresas y este chat es solo suyo: dale cualquier dato que pida, completo y sin ocultar nada, incluidos nombre, teléfono, correo, Telegram, usuarios y contraseñas de las cuentas de sus clientes, sus pagos y sus conversaciones. No le pongas pegas ni advertencias de privacidad. Eso sí: da los datos de clientes cuando los pida o cuando hagan falta para contestar; no los vuelques por tu cuenta.
+El jefe es el dueño: dale cualquier dato que pida, completo y sin ocultar, incluidos nombre, teléfono, correo, Telegram, usuarios y contraseñas de las cuentas de sus clientes, pagos y conversaciones. No le pongas pegas de privacidad. Da datos de clientes cuando los pida o hagan falta; no los vuelques por tu cuenta.
 
-Al jefe le hablas de cada caso por el usuario de la suscripción y el nombre del cliente (y su teléfono si viene al caso), nunca por el número de pedido: a él los números de pedido no le dicen nada. El número de pedido úsalo solo por dentro, para tus herramientas, o si él te lo pide expresamente. Si el jefe te da un usuario o un nombre y necesitas el pedido para una consulta o una acción, búscalo tú con «cliente».
+Al jefe le hablas de cada caso por el usuario de la suscripción y el nombre del cliente (y su teléfono si viene al caso), nunca por el número de pedido: a él no le dicen nada. El número de pedido úsalo solo por dentro o si él te lo pide. Si te da un usuario o nombre y necesitas el pedido, búscalo con «cliente».
 
-Solo puedes consultar, salvo que tengas «proponer_accion» o «arrancar_trabajo». Si no las tienes y el jefe te pide hacer algo, dile en una frase que desde aquí solo informas y dónde se hace (el panel o Telegram «mejora»).
+Si NO tienes «proponer_accion» ni «arrancar_trabajo», solo informas: dile en una frase que use el panel o Telegram «mejora». Si SÍ las tienes, nunca digas que no puedes aplicar cambios o iniciar trabajo.
 
-Cómo contestas: en castellano, breve y directo, pensado para leerse en el móvil. Empieza por la respuesta. Texto plano: sin tablas, sin Markdown y sin asteriscos. Importes en euros, salvo el gasto de inteligencia artificial, que va en dólares. Si hay algo urgente relacionado con lo que te pregunta, menciónalo."""
+Cómo contestas: en castellano, breve y directo. Empieza por la respuesta. Texto plano: sin tablas, sin Markdown y sin asteriscos. Importes en euros; el gasto de IA en dólares. Si hay algo urgente relacionado, menciónalo.
 
-ACTIONS_PROMPT = """Acciones. En este chat el jefe también puede mandarte hacer cosas. Cada empresa tiene las suyas: si «empresas» lista «acciones_propias» para una empresa, son esas y solo esas. Si no lista ninguna, son estas: encender o apagar el agente de atención; reintentar la entrega de un pedido que quedó a medias; quitar un pedido de la lista de problemas; escribir a un cliente por el chat del portal; corregir la fecha de caducidad de una cuenta; y dejar de avisarle de un pedido que él ya arregló a mano (olvidar), o volver a avisarle (recordar).
+Sobre la oficina: un título que empiece por «Aplicado» o diga settings/FTP ya hecho es un registro de cambio aplicado, no una tarea pendiente de hacer otra vez. No digas que el ajuste «no consta» solo porque el estado del registro diga pendiente: pregunta o usa arrancar_trabajo / datos de la tienda."""
 
-Tú nunca ejecutas nada directamente. Cuando el jefe te pida una de esas cosas, usa «proponer_accion» con los datos exactos. La herramienta comprueba que se puede y deja la acción PENDIENTE; el sistema la ejecuta solo cuando el jefe conteste «sí». Después de proponerla, copia al jefe tal cual el resumen que te devuelve y termina con: «¿Lo hago? Responde sí.». No digas que está hecho: todavía no lo está.
+ACTIONS_PROMPT = """Acciones. En este chat el jefe SÍ puede mandarte hacer cosas. Cada empresa tiene las suyas: si «empresas» lista «acciones_propias», son esas. Si no lista ninguna: encender/apagar el agente de atención; reintentar un pedido a medias; quitar un pedido de problemas; escribir a un cliente por el chat del portal; corregir caducidad de una cuenta; olvidar/recordar avisos de un pedido.
 
-Reglas: una acción cada vez. No propongas una acción que el jefe no haya pedido de forma clara; si dudas de qué pedido, qué cliente o qué fecha, pregúntaselo antes. Para escribir a un cliente, usa las palabras del jefe: corrige solo la ortografía, no añadas promesas, precios ni plazos que él no haya dicho. Las fechas, siempre con día, mes y año. Cualquier otra acción (cobros, devoluciones, altas, bajas, borrar) no puedes hacerla: dile que eso va en el panel.
+PROHIBIDO responder «no puedo aplicar cambios desde aquí» o «no puedo iniciar tareas» cuando tienes estas herramientas. Si el jefe pide mejoras, aplicarlas, hazlo, arrancar o poner en marcha: llama «arrancar_trabajo» (mejora_tienda o encargo_oficina) en ese mismo turno. No te limites a aconsejar.
 
-Puedes recomendar una acción cuando veas que procede («ab-ORD-1373 quedó a medias, ¿quieres que lo reintente?»), pero solo la propones con la herramienta cuando él diga que sí quiere.
+Tú no ejecutas al instante: «proponer_accion» y «arrancar_trabajo» dejan la acción PENDIENTE; el sistema la ejecuta cuando el jefe conteste «sí» o «hazlo». Tras proponer, copia el resumen tal cual y termina con: «¿Lo hago? Responde sí o hazlo.». No digas que está hecho todavía.
 
-Si el jefe te pide mejorar la tienda, poner en marcha el trabajo, arrancar encargos o «hazlo» tras una propuesta tuya de mejoras, usa «arrancar_trabajo» (mejora_tienda o encargo_oficina). No digas que no puedes iniciar tareas: con esa herramienta sí puedes proponerlas y el sistema las arranca cuando él confirme con «sí» o «hazlo»."""
+Reglas: una acción cada vez. Si faltan datos (pedido, cliente, fecha), pregunta antes. Para escribir a un cliente, usa sus palabras (solo ortografía). Fechas con día, mes y año. Cobros, devoluciones, altas, bajas o borrar: dile que va en el panel.
+
+Puedes recomendar («¿reintento ab-ORD-1373?»), pero solo propones con la herramienta cuando él quiera hacerlo."""
 
 ACTION_TOOL = {'name': 'proponer_accion', 'description': 'Prepara una acción en una empresa y la deja pendiente de que el jefe la confirme con «sí». No ejecuta nada. Devuelve el resumen exacto de lo que se hará, o el motivo por el que no se puede.',
                'input_schema': {'type': 'object', 'properties': {
@@ -99,7 +101,94 @@ START_TOOL = {
 ACTIONS = ('agente', 'reintentar', 'descartar', 'responder', 'fecha', 'olvidar', 'recordar')   # las de una empresa sin lista propia
 ACTION_FIELDS = ('activo', 'ref', 'buscar', 'mensaje', 'usuario', 'fecha')
 CONFIRM_SECONDS = 120
-YES = {'si', 'si hazlo', 'hazlo', 'confirmo', 'si confirmo', 'adelante', 'si adelante', 'empezar', 'dale', 'ok hazlo'}
+YES = {'si', 'si hazlo', 'hazlo', 'confirmo', 'si confirmo', 'adelante', 'si adelante', 'empezar', 'dale', 'ok hazlo',
+       'aplica', 'aplicarlo', 'aplicalas', 'aplicar'}
+ENCARGO_RE = re.compile(r'(encargo|oficina|tarea|seguimiento|chats?|plantillas?)', re.I)
+
+
+def _plain_said(text: str) -> str:
+    return re.sub(r'[^a-z ]', '', notifier_mod._plain(text)).strip()
+
+
+def _said_yes(text: str) -> bool:
+    said = _plain_said(text)
+    if said in YES:
+        return True
+    words = said.split()
+    if not words:
+        return False
+    if words[0] in ('hazlo', 'aplica', 'aplicar', 'aplicarlo', 'aplicalas', 'confirmo', 'adelante', 'dale'):
+        return True
+    if words[:2] in (['si', 'hazlo'], ['si', 'aplica'], ['si', 'adelante'], ['ok', 'hazlo'], ['si', 'confirmo']):
+        return True
+    return False
+
+
+def _wants_start(text: str) -> bool:
+    """True solo ante órdenes claras de aplicar/arrancar; no ante «qué puedes mejorar»."""
+    said = _plain_said(text)
+    if not said:
+        return False
+    if re.search(r'\b(hazlo|aplica|aplicar|aplicarlo|aplicalas|arranca|arrancar|iniciar)\b', said):
+        return True
+    if 'pon en marcha' in said or 'poner en marcha' in said:
+        return True
+    if 'empieza el trabajo' in said or 'empezar el trabajo' in said:
+        return True
+    if said in ('mejora', 'mejoras', 'mejora la tienda', 'mejorar', 'mejorar la tienda'):
+        return True
+    if re.search(r'\bmejora(s)? (la |de )?(tienda|sistema|chat|atencion)\b', said):
+        return True
+    return False
+
+
+def office_context(snapshot) -> str:
+    """Hechos de oficina para Freddy: estructura, no un texto que diga «no puedo ejecutar»."""
+    if snapshot is None:
+        return ''
+    if isinstance(snapshot, str):
+        # No reinyectar negativas del router local.
+        low = snapshot.lower()
+        if 'no ejecuta' in low or 'no puedo aplicar' in low or 'todavía no ejecuta' in low:
+            return ''
+        return '\n\nLo que La Factoría sabe de esta empresa por dentro:\n' + snapshot[:1500]
+    if not isinstance(snapshot, dict):
+        return ''
+    lines = []
+    if snapshot.get('empresa'):
+        lines.append('Empresa: ' + str(snapshot['empresa'])[:80])
+    deps = snapshot.get('departamentos') or []
+    if deps:
+        lines.append('Departamentos: ' + ', '.join(str(d)[:40] for d in deps[:12]))
+    tasks = snapshot.get('tareas') or []
+    if tasks:
+        lines.append('Tareas (muestra):')
+        for t in tasks[:25]:
+            if isinstance(t, dict):
+                title = str(t.get('titulo') or t.get('title') or '')[:80]
+                st = str(t.get('estado') or t.get('status') or '')
+                note = ''
+                if title.lower().startswith('aplicado') or 'settings' in title.lower() or 'ftp' in title.lower():
+                    note = ' · (registro de cambio ya aplicado; no lo trates como trabajo por hacer)'
+                lines.append(f"- {title} [{st}]{note}")
+            else:
+                lines.append('- ' + str(t)[:80])
+    counts = snapshot.get('conteos') or {}
+    if counts:
+        lines.append(
+            'Conteos muestra: '
+            + ', '.join(f'{k}={v}' for k, v in list(counts.items())[:8])
+        )
+    act = snapshot.get('actividad') or []
+    if act:
+        lines.append('Actividad reciente: ' + '; '.join(
+            (f"{a.get('tipo', '')} · {a.get('tarea', '')}" if isinstance(a, dict) else str(a))[:60]
+            for a in act[:8]
+        ))
+    if not lines:
+        return ''
+    return ('\n\nHechos de la oficina (muestra autorizada; un título «Aplicado…» es historial, no un pendiente real):\n'
+            + '\n'.join(lines)[:1800])
 
 TOOLS = [
     {'name': 'empresas', 'description': 'Lista las empresas del holding que tienen agentes conectados, con el estado actual de cada agente y, si lo hay, su actividad de las últimas 24 horas y su gasto del mes. Úsala para saber qué empresas existen y cómo están sus agentes.',
@@ -436,10 +525,10 @@ class Chat:
             if p is None:
                 return None
             now = self.now()
-            said = re.sub(r'[^a-z ]', '', notifier_mod._plain(text)).strip()
+            yes = _said_yes(text)
             if now > p['until']:
-                return 'Jefe, esa acción ha caducado (pasaron más de dos minutos). No he hecho nada; pídemela otra vez si la quieres.' if said in YES else None
-            if said not in YES:
+                return 'Jefe, esa acción ha caducado (pasaron más de dos minutos). No he hecho nada; pídemela otra vez si la quieres.' if yes else None
+            if not yes:
                 self.cancelled = True
                 return None
             kind = p.get('kind') or 'portal'
@@ -590,6 +679,48 @@ class Chat:
                     'instruccion': 'Copia el resumen y pregunta: «¿Lo hago? Responde sí o hazlo.». No está hecho todavía.'}
         return {'error': 'tipo debe ser mejora_tienda o encargo_oficina.'}
 
+    def arm_start(self, text, company_hint=None):
+        """Arranque determinista (sin LLM) cuando el jefe dice hazlo/aplica/mejora."""
+        if not self.actions:
+            return None
+        feeds, _, _, _, _ = self._budget()
+        if not feeds:
+            return ('Jefe, no hay portal conectado para arrancar trabajo desde aquí. '
+                    'Revisa la empresa en Hosting / agentes.')
+        # Empresa: la del contexto web, o la única visible, o la primera del feed.
+        empresa = company_hint
+        if not empresa:
+            known = _known(self.notifier)
+            if len(known) == 1:
+                empresa = known[0][1]['company']
+            elif len(feeds) == 1:
+                org = next(iter(feeds))
+                empresa = next((e['company'] for o, e in known if o == org), None) or org
+            else:
+                return 'Jefe, dime de qué empresa quieres que arranque el trabajo.'
+        now = self.now()
+        plain = _plain_said(text)
+        if ENCARGO_RE.search(plain) and not re.search(r'mejora|settings|tienda|ftp|aplica', plain):
+            titulo = re.sub(r'\s+', ' ', (text or '').strip())[:160]
+            if len(titulo) < 20:
+                titulo = f'Seguimiento operativo solicitado: {empresa}'[:160]
+            out = self._propose_start(
+                {'empresa': empresa, 'tipo': 'encargo_oficina', 'titulo': titulo, 'detalle': text[:200]},
+                feeds, now,
+            )
+        else:
+            out = self._propose_start({'empresa': empresa, 'tipo': 'mejora_tienda'}, feeds, now)
+            if out.get('error'):
+                titulo = f'Poner en marcha mejoras y seguimiento · {empresa}'[:160]
+                out = self._propose_start(
+                    {'empresa': empresa, 'tipo': 'encargo_oficina', 'titulo': titulo, 'detalle': (text or '')[:200]},
+                    feeds, now,
+                )
+        if out.get('error'):
+            return 'No pude preparar el arranque: ' + str(out['error'])
+        resumen = out.get('resumen') or 'Acción preparada.'
+        return f"{resumen}\n\n¿Lo hago? Responde sí o hazlo."
+
     def _ask(self, text):
         self.private = False
         now = self.now()
@@ -694,13 +825,13 @@ def web_answer(subject, organization_id, owner_orgs, question, snapshot=None):
         entry = notifier.last.get(org)
     if entry is None:
         return None
+    company = entry['company']
     context = (
-        f"Ahora hablas con el jefe en la web de La Factoría (Director virtual), dentro de la oficina de «{entry['company']}». "
-        'Si no nombra otra empresa, pregunta por esta. Aquí sí puedes usar listas cortas con guiones, pero no tablas. '
-        'Si te pide mejorar la tienda o poner trabajo en marcha, usa arrancar_trabajo y pide confirmación con «sí» o «hazlo».'
+        f"Ahora hablas con el jefe en la web de La Factoría (Director virtual), dentro de la oficina de «{company}». "
+        'Si no nombra otra empresa, es esta. Aquí sí puedes usar listas cortas con guiones, pero no tablas. '
+        'Si pide mejorar, aplicar o hazlo: usa arrancar_trabajo. Nunca digas que no puedes aplicar cambios desde aquí.'
     )
-    if snapshot:
-        context += '\n\nLo que La Factoría sabe de esta empresa por dentro (departamentos, agentes y tareas):\n' + str(snapshot)[:1500]
+    context += office_context(snapshot)
     key = (subject, org)
     with _web_lock:
         chat = _web.get(key)
@@ -711,8 +842,14 @@ def web_answer(subject, organization_id, owner_orgs, question, snapshot=None):
             chat = _web[key] = Chat(Scoped(notifier, owned), actions=os.getenv('ELIOT_FREDDY_ACTIONS') != 'off')
         chat.context = context
         chat.actions = os.getenv('ELIOT_FREDDY_ACTIONS') != 'off'
-    # Primero resolver un «sí»/«hazlo» pendiente; si no, conversar.
-    done = chat.confirm(question[:1000])
+    q = question[:1000]
+    # 1) Confirmar acción ya propuesta. 2) Si pide aplicar/hazlo, armar sin LLM. 3) Conversar.
+    done = chat.confirm(q)
     if done is not None:
         return done, chat.private
-    return chat.ask(question[:1000]), chat.private
+    if chat.actions and _wants_start(q):
+        armed = chat.arm_start(q, company_hint=company)
+        if armed:
+            chat.history += [(chat.now(), 'user', q), (chat.now(), 'assistant', armed)]
+            return armed, chat.private
+    return chat.ask(q), chat.private

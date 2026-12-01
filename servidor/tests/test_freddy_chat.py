@@ -237,7 +237,7 @@ def test_propone_y_no_ejecuta_hasta_el_si():
     with patch.object(fc, 'report_spend', return_value=False), patch.object(fc, 'act_on_portal', return_value=PREVIA) as portal:
         ch.ask('dile a la clienta de ab-ORD-1310 que ya está resuelto')
         assert portal.call_count == 1 and portal.call_args[0][1]['modo'] == 'previa'            # solo la vista previa
-        assert ch.pending and 'proponer_accion' in [t['name'] for t in c.peticiones[0]['tools']] and 'Tú nunca ejecutas' in c.peticiones[0]['system']
+        assert ch.pending and 'proponer_accion' in [t['name'] for t in c.peticiones[0]['tools']] and 'PROHIBIDO responder' in c.peticiones[0]['system']
         portal.return_value = {'ok': True, 'hecho': True, 'resumen': 'Hecho: mensaje enviado a Ana García.'}
         assert nt.respond(ch.notifier, 'Sí', ch) == '✅ Hecho: mensaje enviado a Ana García.'
         enviado = portal.call_args[0][1]
@@ -395,17 +395,38 @@ def test_arrancar_mejora_tienda_previa_y_ejecutar():
             assert act.call_count == 2 and act.call_args[0][1]['modo'] == 'ejecutar'
 
 
-def test_web_confirma_arrancar_trabajo_con_hazlo(monkeypatch):
+def test_web_arma_mejora_sin_llm_y_confirma_con_aplica(monkeypatch):
+    """«aplica las mejoras» no depende del modelo: el código arma y el siguiente «sí» ejecuta."""
     n = notifier()
     monkeypatch.setenv('ANTHROPIC_API_KEY', 'k')
     monkeypatch.delenv('ELIOT_FREDDY_ACTIONS', raising=False)
     fc._web.clear()
     monkeypatch.setattr(nt, '_notifier', n)
-    c = Cliente(ARRANCA_ENCARGO, texto('Creo el encargo. ¿Lo hago? Responde sí o hazlo.'))
-    monkeypatch.setattr(fc.anthropic, 'Anthropic', lambda: c)
-    with patch.object(fc, 'report_spend', return_value=False), \
-            patch('app.eliot_office_spawn.spawn_and_start', return_value={'task_id': 'web-1', 'execution_started': True, 'run_status': 'running'}):
-        assert fc.web_answer('auth0|jefe', ORG, [ORG], 'hazlo para que empiece el trabajo')[0].startswith('Creo el encargo')
-        assert fc._web[('auth0|jefe', ORG)].pending['kind'] == 'office_spawn'
-        done, _ = fc.web_answer('auth0|jefe', ORG, [ORG], 'hazlo')
-        assert done.startswith('✅ Oficina: encargo arrancado') and 'web-1' in done
+    prop = {'accion': 'settings_set', 'datos': {'clave': 'chat_auto_reply', 'valor': 'on'}, 'resumen': 'Activar auto-reply.'}
+    previa = {'ok': True, 'hecho': False, 'resumen': 'Cambiar chat_auto_reply → on'}
+    hecho = {'ok': True, 'hecho': True, 'resumen': 'Hecho: chat_auto_reply = on'}
+    feed = {'url': FEED, 'secret': 's' * 40, 'actions': {'settings_set': True}, 'kind': 'database'}
+    with patch.object(nt, 'companies', return_value=[(ORG, 'Nova Demo Portal', feed)]), \
+            patch('app.eliot_store_improve.writes_enabled', return_value=True), \
+            patch('app.eliot_store_improve.draft_proposals', return_value=[prop]), \
+            patch('app.eliot_store_improve.read_setting_value', return_value='off'), \
+            patch('app.eliot_store_improve.format_applied_report', return_value='✅ Mejora aplicada: chat_auto_reply off→on'), \
+            patch('app.eliot_store_improve.log_applied_change'), \
+            patch('app.eliot_store_improve._office_title_from_payload', return_value=('Aplicado settings chat_auto_reply', 'ok')), \
+            patch('app.eliot_company_db.act', side_effect=[previa, hecho]), \
+            patch('app.eliot_office_spawn.close_applied_pending_reviews'), \
+            patch('app.eliot_office_spawn.record_applied_complete', return_value={'task_id': 'web-done'}):
+        first, _ = fc.web_answer('auth0|jefe', ORG, [ORG], 'aplica las mejoras mencionadas', {
+            'empresa': 'Nova Demo Portal',
+            'tareas': [{'titulo': 'Aplicado settings chat_auto_reply · on', 'estado': 'pending'}],
+            'conteos': {'pendientes': 1},
+        })
+        assert '¿Lo hago?' in first and fc._web[('auth0|jefe', ORG)].pending['kind'] == 'store_improve'
+        done, _ = fc.web_answer('auth0|jefe', ORG, [ORG], 'aplica')
+        assert done.startswith('✅ Mejora aplicada') and 'web-done' in done
+
+
+def test_said_yes_y_wants_start():
+    assert fc._said_yes('Sí') and fc._said_yes('hazlo') and fc._said_yes('aplica las mejoras mencionadas')
+    assert not fc._said_yes('no') and not fc._said_yes('vale')
+    assert fc._wants_start('aplica las mejoras') and fc._wants_start('hazlo') and not fc._wants_start('¿ventas de hoy?')
