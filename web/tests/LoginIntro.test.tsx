@@ -27,7 +27,7 @@ describe("pantalla de entrada",()=>{
  it("sin WebGL sigue funcionando: rótulo, acceso y aviso de dónde va la contraseña",()=>{
   const login=vi.fn(),signup=vi.fn();
   render(<LoginIntro still onLogin={login} onSignup={signup}/>);
-  expect(screen.getByRole("heading",{name:"Northlane360"})).toBeTruthy();
+  expect(screen.getByRole("heading",{name:"Administrador 360"})).toBeTruthy();
   expect(screen.queryByRole("button",{name:"Saltar intro"})).toBeNull();
   expect(screen.getByText(/Tu centro de mando/)).toBeTruthy();
   expect(screen.queryByText(/Administrador Panel/i)).toBeNull();

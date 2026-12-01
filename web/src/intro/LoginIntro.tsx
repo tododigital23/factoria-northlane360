@@ -79,7 +79,7 @@ export function LoginIntro({onLogin,onSignup,error,own,invited=false,still=false
   <div className="intro-front">
    <div className="intro-title" aria-hidden={phase==="fly"}>
     <Halo part="back"/>
-    <h1 aria-label="Northlane360"><span aria-hidden="true">Northlane</span><b aria-hidden="true">360</b></h1>
+    <h1 aria-label="Administrador 360"><span aria-hidden="true">Administrador</span><b aria-hidden="true">360</b></h1>
     <Halo part="front"/>
    </div>
    <p className="intro-tag">Tu centro de mando</p>
