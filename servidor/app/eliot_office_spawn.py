@@ -101,6 +101,99 @@ def create_pending_task(organization_id: str | UUID, department_id: str, worker_
         return None
 
 
+def _full_title(title: str, detail: str = "") -> str:
+    full = (title or "").strip()[:180]
+    if detail and len(full) < 160:
+        extra = f" · {detail.strip()}"[: max(0, 180 - len(full))]
+        full = (full + extra)[:180]
+    return full
+
+
+def record_applied_complete(organization_id: str | UUID, title: str, detail: str = "") -> dict:
+    """Registra un encargo YA hecho (settings/FTP) como completed: sin borrador ni «Te necesita»."""
+    out = {"task_id": None, "execution_started": False, "reason": None, "run_status": "completed"}
+    picked = pick_idle_worker(organization_id)
+    if not picked:
+        out["reason"] = "no_worker"
+        return out
+    worker_id, dept_id = picked
+    full = _full_title(title, detail)
+    if len(full) < 3:
+        out["reason"] = "bad_title"
+        return out
+    key = uuid4()
+    conn = _admin()
+    if not conn:
+        out["reason"] = "no_db"
+        return out
+    try:
+        with conn:
+            row = conn.execute(
+                """INSERT INTO eliot.ai_tasks(
+                     organization_id,department_id,assignee_worker_id,title,request_key,status)
+                   VALUES (%s,%s,%s,%s,%s,'completed')
+                   RETURNING id::text""",
+                (str(organization_id), dept_id, worker_id, full, key),
+            ).fetchone()
+            if not row:
+                out["reason"] = "create_failed"
+                return out
+            task_id = row[0]
+            conn.execute(
+                """INSERT INTO eliot.ai_task_events(organization_id,task_id,worker_id,event_type,message)
+                   VALUES (%s,%s,%s,'completed',%s)""",
+                (str(organization_id), task_id, worker_id,
+                 "Store change already applied (Telegram sí); recorded as completed without draft review"),
+            )
+            out["task_id"] = task_id
+            return out
+    except Exception as exc:
+        print("office_spawn: record_applied FALLÓ:", type(exc).__name__, str(exc)[:160], flush=True)
+        out["reason"] = "create_failed"
+        return out
+
+
+def close_applied_pending_reviews(organization_id: str | UUID, limit: int = 20) -> int:
+    """Cierra pending de «Aplicado settings/ftp…» que solo pedían revisar un borrador innecesario."""
+    conn = _admin()
+    if not conn:
+        return 0
+    try:
+        with conn:
+            rows = conn.execute(
+                """UPDATE eliot.ai_tasks SET status='completed', updated_at=now()
+                   WHERE organization_id=%s AND status='pending'
+                   AND (
+                     title ILIKE 'Aplicado settings%%'
+                     OR title ILIKE 'Aplicado ftp%%'
+                     OR title ILIKE 'Parche FTP%%'
+                   )
+                   AND id IN (
+                     SELECT id FROM eliot.ai_tasks
+                     WHERE organization_id=%s AND status='pending'
+                     AND (
+                       title ILIKE 'Aplicado settings%%'
+                       OR title ILIKE 'Aplicado ftp%%'
+                       OR title ILIKE 'Parche FTP%%'
+                     )
+                     ORDER BY created_at ASC LIMIT %s
+                   )
+                   RETURNING id""",
+                (str(organization_id), str(organization_id), max(1, min(limit, 50))),
+            ).fetchall()
+            for r in rows:
+                conn.execute(
+                    """INSERT INTO eliot.ai_task_events(organization_id,task_id,worker_id,event_type,message)
+                       VALUES (%s,%s,NULL,'completed',%s)""",
+                    (str(organization_id), r[0],
+                     "Closed: store change was already applied; draft review not required"),
+                )
+            return len(rows)
+    except Exception as exc:
+        print("office_spawn: close_applied FALLÓ:", type(exc).__name__, flush=True)
+        return 0
+
+
 def spawn_and_start(organization_id: str | UUID, title: str, detail: str = "") -> dict:
     """Crea tarea asignada + arranca borrador automático. Nunca lanza al caller."""
     out = {"task_id": None, "execution_started": False, "reason": None, "run_status": None}
@@ -109,10 +202,7 @@ def spawn_and_start(organization_id: str | UUID, title: str, detail: str = "") -
         out["reason"] = "no_worker"
         return out
     worker_id, dept_id = picked
-    full_title = title.strip()[:180]
-    if detail and len(full_title) < 160:
-        extra = f" · {detail.strip()}"[: max(0, 180 - len(full_title))]
-        full_title = (full_title + extra)[:180]
+    full_title = _full_title(title, detail)
     task_id = create_pending_task(organization_id, dept_id, worker_id, full_title)
     if not task_id:
         out["reason"] = "create_failed"

@@ -151,6 +151,35 @@ def test_confirm_pending_si_ejecuta():
     assert "encargo arrancado" in text
 
 
+def test_confirm_settings_anota_completed_sin_borrador():
+    notifier = MagicMock()
+    org = str(uuid4())
+    notifier.improve_pending = {
+        "feed": {"db_url": "x"},
+        "payload": {"accion": "settings_set", "clave": "chat_auto_reply", "valor": "on"},
+        "resumen": "previa",
+        "why": "Chats pendientes",
+        "company": "Tienda",
+        "org": org,
+        "before": "off",
+        "until": 9e12,
+    }
+    with patch.object(company, "act", return_value={"ok": True, "hecho": True, "resumen": "Settings actualizado: chat_auto_reply."}), \
+         patch.object(improve, "log_applied_change"), \
+         patch.object(improve, "read_setting_value", return_value="on"), \
+         patch("app.eliot_office_spawn.close_applied_pending_reviews", return_value=1) as close, \
+         patch("app.eliot_office_spawn.record_applied_complete", return_value={
+             "task_id": "done1", "execution_started": False, "run_status": "completed", "reason": None,
+         }) as rec, \
+         patch("app.eliot_office_spawn.spawn_and_start") as sp:
+        text = improve.confirm_pending(notifier, "sí")
+    assert "anotado como hecho" in text
+    assert "No hace falta revisar borrador" in text
+    close.assert_called_once()
+    rec.assert_called_once()
+    sp.assert_not_called()
+
+
 def test_format_applied_report_settings():
     feed = {"db_url": "x"}
     with patch.object(improve, "read_setting_value", return_value="on"):

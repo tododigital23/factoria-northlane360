@@ -107,22 +107,37 @@ def confirm_pending(notifier, text: str) -> str | None:
             log_applied_change(p.get("feed") if isinstance(p.get("feed"), dict) else {}, pl, result)
         except Exception as exc:
             print("store_improve: audit log FALLÓ:", type(exc).__name__, flush=True)
-        # Arrancar también el encargo en la oficina (borrador automático).
+        # Oficina: settings/FTP ya están hechos → registro completed (sin «Te necesita»).
+        # tarea_mejora → borrador automático para revisar.
         org = p.get("org")
         titulo, detalle = _office_title_from_payload(pl)
         if org:
             try:
                 from app import eliot_office_spawn as spawn
-                started = spawn.spawn_and_start(org, str(titulo)[:160], str(detalle)[:200])
-                if started.get("execution_started"):
-                    note += f"\n\nOficina: encargo arrancado (tarea {started.get('task_id')}, {started.get('run_status')})."
-                elif started.get("task_id"):
-                    note += f"\n\nOficina: tarea {started.get('task_id')} creada; borrador no arrancó ({started.get('reason')}). Revisa Tareas."
+                accion = pl.get("accion")
+                if accion in ("settings_set", "ftp_patch"):
+                    closed = spawn.close_applied_pending_reviews(org)
+                    started = spawn.record_applied_complete(org, str(titulo)[:160], str(detalle)[:200])
+                    if started.get("task_id"):
+                        note += (
+                            f"\n\nOficina: cambio anotado como hecho (tarea {started.get('task_id')}). "
+                            "No hace falta revisar borrador."
+                        )
+                        if closed:
+                            note += f" Además cerré {closed} revisión(es) antigua(s) de settings/FTP."
+                    else:
+                        note += f"\n\nOficina: no pude anotar el cambio ({started.get('reason')})."
                 else:
-                    note += f"\n\nOficina: no pude crear el encargo ({started.get('reason')})."
+                    started = spawn.spawn_and_start(org, str(titulo)[:160], str(detalle)[:200])
+                    if started.get("execution_started"):
+                        note += f"\n\nOficina: encargo arrancado (tarea {started.get('task_id')}, {started.get('run_status')})."
+                    elif started.get("task_id"):
+                        note += f"\n\nOficina: tarea {started.get('task_id')} creada; borrador no arrancó ({started.get('reason')}). Revisa Tareas."
+                    else:
+                        note += f"\n\nOficina: no pude crear el encargo ({started.get('reason')})."
             except Exception as exc:
                 print("store_improve: spawn oficina FALLÓ:", type(exc).__name__, flush=True)
-                note += "\n\nOficina: no pude lanzar el encargo automático."
+                note += "\n\nOficina: no pude sincronizar el encargo automático."
         return note
     return "⚠️ No se ha hecho. " + result.get("resumen", "")
 

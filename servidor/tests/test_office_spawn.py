@@ -61,3 +61,20 @@ def test_cancel_failed_tras_aviso():
     with patch.object(spawn, "_admin", return_value=conn):
         n = spawn.cancel_failed_tasks_after_notice(uuid4(), limit=10)
     assert n == 2
+
+
+def test_record_applied_complete_sin_analisis():
+    org = uuid4()
+    worker = str(uuid4())
+    dept = str(uuid4())
+    task = str(uuid4())
+    conn = MagicMock()
+    conn.__enter__ = MagicMock(return_value=conn)
+    conn.__exit__ = MagicMock(return_value=False)
+    conn.execute.return_value.fetchone.return_value = (task,)
+    with patch.object(spawn, "pick_idle_worker", return_value=(worker, dept)), \
+         patch.object(spawn, "_admin", return_value=conn), \
+         patch("app.eliot_auto_analysis.start_for_owner_task") as auto:
+        out = spawn.record_applied_complete(org, "Aplicado settings chat_auto_reply", "on")
+    assert out["task_id"] == task and out["run_status"] == "completed"
+    auto.assert_not_called()

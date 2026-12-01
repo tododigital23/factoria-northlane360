@@ -133,7 +133,7 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
    if(!answer||typeof answer!=="object")throw Error("Respuesta inválida");
    const a=answer as {status:string};
    setStatus(a.status==="completed"
-    ?"Borrador generado. La tarea sigue pending para que lo revises."
+    ?"Borrador YA hecho. «pending» solo significa que puedes revisarlo; no es que falte trabajo del agente."
     :a.status==="failed"
      ?"El intento falló y quedó registrado. Mira el motivo abajo."
      :"Ejecución registrada. Actualiza para ver el resultado.");
@@ -204,8 +204,10 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
    <div className="analysis-run-meta"><strong>{r.state}</strong><span>{new Date(r.started_at).toLocaleString("es-ES")}</span></div>
    {r.report&&<ReportMarkdown content={r.report}/>}
    {r.error_code&&<p>{reasonLabel(r.error_code)}</p>}
-   {r.state==="completed"&&r.report&&r.report.includes("datos reales de la base")&&
-    <p role="status">Siguiente paso: esto es diagnóstico. Para <strong>aplicar</strong> cambios en la tienda ve a Operación tienda o escribe «mejora» en Telegram y confirma con «sí» (hace falta ELIOT_COMPANY_DB_WRITES=on).</p>}
+   {r.state==="completed"&&
+    <p role="status">Este borrador está completo. Si el cambio de tienda ya se aplicó por Telegram, puedes <strong>Cancelar</strong> la tarea aquí abajo para quitar el aviso «Te necesita» en la oficina.</p>}
+  {r.state==="completed"&&r.report&&r.report.includes("datos reales de la base")&&
+    <p role="status">Si aún no se aplicó nada: Operación tienda o Telegram «mejora» → «sí» (hace falta ELIOT_COMPANY_DB_WRITES=on).</p>}
   </article>)}
   {hiddenFails>0&&<p role="status">Hubo {hiddenFails} intento{hiddenFails===1?"":"s"} fallido{hiddenFails===1?"":"s"} antes (p. ej. tope de ritmo); el borrador actual es el válido.</p>}
   <button type="button" className="button-outline" disabled={busy} onClick={()=>void refresh()}>{busy?"Actualizando…":"Actualizar"}</button>

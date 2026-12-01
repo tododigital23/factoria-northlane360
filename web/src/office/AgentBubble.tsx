@@ -6,7 +6,13 @@ type Props={agent:Agent;/** Activar («contratar») a un agente inactivo. */ onA
 /** Lo que «dice» el agente al acercarte a su mesa: una frase sobre su trabajo real, sin inventar nada. */
 export function bubbleLine(a:Agent):string{
  if(a.ghost)return "Este puesto está libre. "+a.step+".";
- if(a.needs.length)return a.needs.length===1?"Te necesito para seguir con «"+a.needs[0].title+"».":"Te necesito en "+a.needs.length+" cosas para poder seguir.";
+ if(a.needs.length){
+  const n=a.needs[0];
+  if(a.needs.length===1&&n.kind==="review")
+   return "Borrador listo de «"+n.title+"». El análisis ya está hecho; ábrelo en Tareas cuando quieras (pending = por revisar, no es un fallo).";
+  if(a.needs.length===1)return "Te necesito para seguir con «"+n.title+"».";
+  return "Tengo "+a.needs.length+" cosas: alguna revisión de borrador o atención tuya.";
+ }
  if(a.status==="working")return "Estoy con «"+a.headline+"». "+a.step+".";
  if(a.status==="inactive")return "Estoy en la Oficina de Empleo, esperando a que me actives. En cuanto lo hagas, voy a mi mesa y puedo recibir trabajo.";
  if(a.status==="waiting"&&(a.phase==="awaiting_review"||a.phase==="attention"))return "Tengo «"+a.headline+"» listo: "+a.step+".";

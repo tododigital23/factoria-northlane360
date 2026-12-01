@@ -51,7 +51,7 @@ export function lastTaskByWorker(tasks:OfficeTask[],requests:TaskRequest[]):Map<
 
 /** Algo de ese agente que espera al propietario: una tarea bloqueada, un informe por revisar o un aviso de atención. */
 export type Need={id:string;title:string;kind:"blocked"|"review"|"attention"};
-export const NEED_LABEL:Record<Need["kind"],string>={blocked:"Bloqueada: no puede seguir sin ti",review:"Informe listo para que lo revises",attention:"Necesita tu atención"};
+export const NEED_LABEL:Record<Need["kind"],string>={blocked:"Bloqueada: no puede seguir sin ti",review:"Borrador ya hecho · pending = por revisar (no es un error)",attention:"Necesita tu atención"};
 /** Departamento que la empresa todavía no tiene (capacidad sin elegir): se enseña como agente «por crear». */
 export type GhostSeat={capability:string;department:string;label:string};
 export const GHOST="ghost:";
