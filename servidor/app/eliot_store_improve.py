@@ -48,8 +48,19 @@ def arm_proposal(notifier, org: str, company: str, feed: dict, proposal: dict) -
         "org": org,
         "until": __import__("time").time() + 120,
     }
+    live = proposal.get("accion") in ("settings_set", "ftp_patch")
+    why = (proposal.get("resumen") or "").strip()
+    mark = "⚡ Cambio en la tienda" if live else "📋 Seguimiento"
+    body = preview["resumen"]
+    if why and why not in body:
+        body = f"{why}\n\n{body}"
+    tip = (
+        "Esto SÍ modifica la tienda (settings o fichero). Responde sí para aplicar."
+        if live else
+        "Esto registra seguimiento; no cambia settings/FTP todavía."
+    )
     return (
-        f"🔧 Propuesta de mejora · {company}\n\n{preview['resumen']}\n\n"
+        f"🔧 {mark} · {company}\n\n{body}\n\n{tip}\n"
         f"¿Lo hago? Responde sí. (caduca en 2 minutos; otra cosa cancela)"
     )
 
@@ -76,11 +87,10 @@ def confirm_pending(notifier, text: str) -> str | None:
         return "No he recibido confirmación de la empresa. No doy la mejora por hecha."
     if result.get("ok") and result.get("hecho"):
         note = "✅ " + result["resumen"]
-        # Arrancar también el encargo en la oficina (borrador automático), no solo el log MySQL.
+        # Arrancar también el encargo en la oficina (borrador automático).
         org = p.get("org")
         pl = p.get("payload") if isinstance(p.get("payload"), dict) else {}
-        titulo = pl.get("titulo") or "Mejora de tienda"
-        detalle = pl.get("detalle") or ""
+        titulo, detalle = _office_title_from_payload(pl)
         if org:
             try:
                 from app import eliot_office_spawn as spawn
@@ -114,7 +124,7 @@ def pick_and_arm(notifier) -> str:
             continue
         entry = last.get(org) or last.get(str(org))
         summary = (entry or {}).get("summary") if entry else None
-        proposals = draft_proposals(summary, company)
+        proposals = draft_proposals(summary, company, feed=feed)
         if not proposals:
             continue
         return arm_proposal(notifier, str(org), company, feed, proposals[0])
@@ -156,15 +166,151 @@ def settings_key_ok(key: str) -> bool:
     return key in SETTINGS_ALLOW or key.startswith("feature_") or key.startswith("ui_")
 
 
-def draft_proposals(summary: dict | None, company: str) -> list[dict]:
-    """Hasta 3 propuestas tipadas a partir del resumen de vigilancia (sin LLM)."""
+def _office_title_from_payload(pl: dict) -> tuple[str, str]:
+    accion = pl.get("accion")
+    if accion == "settings_set":
+        clave = str(pl.get("clave") or pl.get("key") or "setting")[:60]
+        valor = str(pl.get("valor") or pl.get("value") or "")[:80]
+        return f"Aplicado settings {clave}", valor
+    if accion == "ftp_patch":
+        ruta = str(pl.get("ruta") or pl.get("path") or "fichero")[:100]
+        return f"Parche FTP {ruta}", "Plantilla/aviso actualizado en hosting"
+    titulo = pl.get("titulo") or "Mejora de tienda"
+    detalle = pl.get("detalle") or ""
+    return str(titulo)[:160], str(detalle)[:200]
+
+
+def read_setting_value(feed: dict | None, key: str) -> str | None:
+    """Lee un setting allowlisted; None si no hay tabla/clave o falla la consulta."""
+    if not feed or not settings_key_ok(key):
+        return None
+    url = (feed.get("db_url") or "") if isinstance(feed, dict) else ""
+    if not url:
+        return None
+    try:
+        from app.eliot_company_db import _sql_engine, table_columns_safe, run_select
+        cols = table_columns_safe(url, "settings")
+        if not cols:
+            return None
+        key_col = next((c for c in ("key", "name", "setting_key", "clave") if c in cols), None)
+        val_col = next((c for c in ("value", "setting_value", "valor", "val") if c in cols), None)
+        if not key_col or not val_col:
+            return None
+        engine, info = _sql_engine(url)
+        if not engine or info.get("engine") == "mongodb":
+            return None
+        rows = run_select(
+            url,
+            f"SELECT `{val_col}` AS v FROM `settings` WHERE `{key_col}` = :k LIMIT 1",
+            {"k": key},
+        )
+        if not rows:
+            return ""
+        val = rows[0].get("v")
+        return "" if val is None else str(val)
+    except Exception:
+        return None
+
+
+def feed_has_ftp(feed: dict | None) -> bool:
+    if not isinstance(feed, dict):
+        return False
+    org = feed.get("organization_id")
+    if not org:
+        return False
+    try:
+        return load_ftp_meta(org) is not None
+    except Exception:
+        return False
+
+
+def _settings_proposal(company: str, clave: str, valor: str, resumen: str) -> dict:
+    return {
+        "accion": "settings_set",
+        "titulo": f"Settings {clave}",
+        "resumen": resumen,
+        "datos": {"clave": clave, "valor": valor},
+    }
+
+
+def _tarea_proposal(titulo: str, detalle: str, resumen: str) -> dict:
+    return {
+        "accion": "tarea_mejora",
+        "titulo": titulo[:80],
+        "resumen": resumen,
+        "datos": {"titulo": titulo[:120], "detalle": detalle[:400]},
+    }
+
+
+def _ftp_plantilla_atencion(company: str, aviso: str) -> dict:
+    contenido = (
+        "# Plantilla de atención rápida\n\n"
+        f"Empresa: {company}\n"
+        f"Contexto: {aviso[:200]}\n\n"
+        "## Respuesta inicial\n"
+        "Hola, gracias por escribirnos. Hemos recibido tu mensaje y te atendemos "
+        "en breve. Si es un cobro o pedido, indícanos el email o nº de pedido.\n\n"
+        "## Si el chat se alarga\n"
+        "- Confirma el problema en una frase.\n"
+        "- Ofrece paso siguiente concreto (enlace, revisión manual, reintento de pago).\n"
+        "- Cierra con horario de soporte si aplica.\n"
+    )
+    return {
+        "accion": "ftp_patch",
+        "titulo": "Plantilla atención FTP",
+        "resumen": (
+            f"{company}: hay atención pendiente. Propongo subir/actualizar "
+            "eliot-atencion-rapida.md en el hosting (con .bak) para unificar respuestas."
+        ),
+        "datos": {
+            # Ruta plana: evita mkdir en FTP si no existe eliot/plantillas/.
+            "ruta": "eliot-atencion-rapida.md",
+            "contenido": contenido[:190000],
+        },
+    }
+
+
+def _need_setting(feed: dict | None, clave: str, wanted: str) -> bool:
+    """True si conviene proponer el cambio (ausente o distinto)."""
+    cur = read_setting_value(feed, clave)
+    if cur is None:
+        # Sin lectura fiable: igual proponemos; apply_settings_set validará la tabla.
+        return True
+    return cur.strip().casefold() != wanted.strip().casefold()
+
+
+def draft_proposals(summary: dict | None, company: str, feed: dict | None = None) -> list[dict]:
+    """Hasta 3 propuestas: prioriza settings/FTP que cambian la tienda; log como respaldo."""
     if not isinstance(summary, dict):
         return []
-    # company_db.summary usa claves ES; otros feeds pueden traer EN.
     agents = summary.get("agents") if isinstance(summary.get("agents"), list) else None
     if agents is None:
         agents = summary.get("agentes") if isinstance(summary.get("agentes"), list) else []
+    actions = set((feed or {}).get("actions") or {}) if isinstance(feed, dict) else set()
+    can_settings = not actions or "settings_set" in actions
+    can_ftp = (not actions or "ftp_patch" in actions) and feed_has_ftp(feed)
+    can_tarea = not actions or "tarea_mejora" in actions
     out: list[dict] = []
+    seen_keys: set[str] = set()
+
+    def add(prop: dict) -> None:
+        if len(out) >= 3:
+            return
+        acc = prop.get("accion")
+        if acc == "settings_set" and not can_settings:
+            return
+        if acc == "ftp_patch" and not can_ftp:
+            return
+        if acc == "tarea_mejora" and not can_tarea:
+            return
+        if acc == "settings_set":
+            k = str((prop.get("datos") or {}).get("clave") or "")
+            if k in seen_keys:
+                return
+            seen_keys.add(k)
+        out.append(prop)
+
+    codes: list[tuple[str, str, str]] = []
     for agent in agents:
         if not isinstance(agent, dict):
             continue
@@ -173,46 +319,106 @@ def draft_proposals(summary: dict | None, company: str) -> list[dict]:
         notices = agent.get("notices") if isinstance(agent.get("notices"), list) else None
         if notices is None:
             notices = agent.get("avisos") if isinstance(agent.get("avisos"), list) else []
-        if state in ("aviso", "alerta") and notices:
-            first = notices[0] if isinstance(notices[0], dict) else {}
-            code = first.get("code") or first.get("clave")
-            title = first.get("title") or first.get("titulo") or "Aviso abierto"
-            if code == "chats_pendientes" or "atencion" in str(name).lower() or "atención" in str(name).lower():
-                out.append({
-                    "accion": "tarea_mejora",
-                    "titulo": "Atención pendiente",
-                    "resumen": f"{company}: hay chats/atención con avisos ({title}). Registro una tarea de mejora para revisar respuestas y plantillas.",
-                    "datos": {"titulo": "Revisar chats abiertos y plantillas de atención", "detalle": str(title)[:400]},
-                })
-            elif code in ("pagos_fallidos", "pedidos_atascados"):
-                out.append({
-                    "accion": "tarea_mejora",
-                    "titulo": "Operación de pedidos",
-                    "resumen": f"{company}: {title}. Registro una tarea de mejora para revisar el flujo de cobro/entrega.",
-                    "datos": {"titulo": f"Mejorar flujo: {code or 'pedidos'}", "detalle": str(title)[:400]},
-                })
-            elif code == "fallos_abiertos":
-                out.append({
-                    "accion": "tarea_mejora",
-                    "titulo": "Fallos en activity log",
-                    "resumen": f"{company}: hay fallos abiertos. Registro una tarea para priorizar errores que afecten al checkout.",
-                    "datos": {"titulo": "Priorizar fallos del activity log", "detalle": str(title)[:400]},
-                })
+        if state not in ("aviso", "alerta") or not notices:
+            continue
+        first = notices[0] if isinstance(notices[0], dict) else {}
+        code = str(first.get("code") or first.get("clave") or "")
+        title = str(first.get("title") or first.get("titulo") or "Aviso abierto")
+        if not code and ("atencion" in str(name).lower() or "atención" in str(name).lower()):
+            code = "chats_pendientes"
+        if code:
+            codes.append((code, title, str(name)))
+
+    for code, title, _name in codes:
+        if code == "chats_pendientes":
+            if _need_setting(feed, "chat_auto_reply", "on"):
+                add(_settings_proposal(
+                    company, "chat_auto_reply", "on",
+                    f"{company}: hay chats pendientes ({title}). "
+                    "Propongo activar chat_auto_reply=on para responder al instante mientras atiendes.",
+                ))
+            if can_ftp:
+                add(_ftp_plantilla_atencion(company, title))
+            hours = "L-V 10:00-18:00 (respuesta en el día laborable)"
+            if _need_setting(feed, "support_hours", hours):
+                add(_settings_proposal(
+                    company, "support_hours", hours,
+                    f"{company}: propongo publicar horario de soporte claro en settings.",
+                ))
+            if _need_setting(feed, "chat_enabled", "on"):
+                add(_settings_proposal(
+                    company, "chat_enabled", "on",
+                    f"{company}: atención con avisos. Propongo asegurar chat_enabled=on.",
+                ))
+            if can_tarea and not any(p.get("accion") in ("settings_set", "ftp_patch") for p in out):
+                add(_tarea_proposal(
+                    "Revisar chats abiertos y plantillas de atención", title,
+                    f"{company}: chats/atención con avisos ({title}). Sin cambio settings/FTP viable; dejo tarea de seguimiento.",
+                ))
+        elif code in ("pagos_fallidos", "pedidos_atascados"):
+            msg = (
+                "Si el pago o el pedido falla, reintenta o escribe al chat con tu email. "
+                "Te ayudamos a completar la compra."
+            )
+            if _need_setting(feed, "checkout_message", msg):
+                add(_settings_proposal(
+                    company, "checkout_message", msg,
+                    f"{company}: {title}. Propongo mejorar el mensaje de checkout para orientar al cliente.",
+                ))
+            notice = "Estamos revisando cobros/pedidos con incidencia. El chat está disponible."
+            if _need_setting(feed, "store_notice", notice):
+                add(_settings_proposal(
+                    company, "store_notice", notice,
+                    f"{company}: propongo un aviso breve en tienda sobre incidencias de cobro/pedido.",
+                ))
+            if _need_setting(feed, "store_notice_enabled", "on"):
+                add(_settings_proposal(
+                    company, "store_notice_enabled", "on",
+                    f"{company}: activar store_notice_enabled para mostrar el aviso.",
+                ))
+            if can_tarea and not any(p.get("accion") == "settings_set" for p in out):
+                add(_tarea_proposal(
+                    f"Mejorar flujo: {code}", title,
+                    f"{company}: {title}. Sin settings aplicables ahora; tarea de seguimiento del flujo.",
+                ))
+        elif code == "fallos_abiertos":
+            notice = "Hemos detectado errores técnicos y los estamos revisando. Si algo falla al pagar, usa el chat."
+            if _need_setting(feed, "store_notice", notice):
+                add(_settings_proposal(
+                    company, "store_notice", notice,
+                    f"{company}: hay fallos abiertos. Propongo un aviso temporal en tienda mientras se priorizan.",
+                ))
+            if _need_setting(feed, "store_notice_enabled", "on"):
+                add(_settings_proposal(
+                    company, "store_notice_enabled", "on",
+                    f"{company}: activar el aviso de tienda (store_notice_enabled=on).",
+                ))
+            if can_tarea:
+                add(_tarea_proposal(
+                    "Priorizar fallos del activity log", title,
+                    f"{company}: fallos abiertos ({title}). Dejo tarea para priorizar los que afecten al checkout.",
+                ))
         if len(out) >= 3:
             break
+
     if not out:
-        out.append({
-            "accion": "tarea_mejora",
-            "titulo": "Mejora continua",
-            "resumen": (
-                f"{company}: sin urgencias. Propongo registrar una tarea de mejora continua "
-                "(revisar checkout, mensajes de error y tiempos de chat)."
-            ),
-            "datos": {
-                "titulo": "Mejora continua diaria del panel",
-                "detalle": "Revisar fricción en checkout, mensajes de error y tiempo de respuesta del chat.",
-            },
-        })
+        tip = (
+            "Revisa el carrito antes de pagar. Si ves un error, reintenta o abre el chat: "
+            "te ayudamos en minutos."
+        )
+        if can_settings and _need_setting(feed, "checkout_message", tip):
+            add(_settings_proposal(
+                company, "checkout_message", tip,
+                f"{company}: sin urgencias. Propongo pulir el mensaje de checkout (mejora continua de copy).",
+            ))
+        elif can_tarea:
+            add(_tarea_proposal(
+                "Mejora continua diaria del panel",
+                "Revisar fricción en checkout, mensajes de error y tiempo de respuesta del chat.",
+                f"{company}: sin urgencias. Registro tarea de mejora continua diaria.",
+            ))
+    # Preferir cambios vivos primero.
+    out.sort(key=lambda p: 0 if p.get("accion") in ("settings_set", "ftp_patch") else 1)
     return out[:3]
 
 

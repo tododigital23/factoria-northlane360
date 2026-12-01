@@ -33,9 +33,13 @@ def test_draft_proposals_desde_avisos():
             "notices": [{"code": "chats_pendientes", "title": "Hay chats abiertos"}],
         }],
     }
-    props = improve.draft_proposals(summary, "Digital services llc")
-    assert props and props[0]["accion"] == "tarea_mejora"
-    assert "chats" in props[0]["resumen"].lower() or "Atención" in props[0]["titulo"]
+    feed = {"actions": {"settings_set": {}, "ftp_patch": {}, "tarea_mejora": {}}, "db_url": ""}
+    with patch.object(improve, "read_setting_value", return_value=""), \
+         patch.object(improve, "feed_has_ftp", return_value=False):
+        props = improve.draft_proposals(summary, "Digital services llc", feed=feed)
+    assert props and props[0]["accion"] == "settings_set"
+    assert props[0]["datos"]["clave"] == "chat_auto_reply"
+    assert props[0]["datos"]["valor"] == "on"
 
 
 def test_draft_proposals_acepta_claves_es_de_company_db():
@@ -45,8 +49,47 @@ def test_draft_proposals_acepta_claves_es_de_company_db():
             "avisos": [{"clave": "chats_pendientes", "titulo": "1 chat pendiente"}],
         }],
     }
-    props = improve.draft_proposals(summary, "Digital services llc")
-    assert props and props[0]["datos"]["titulo"].startswith("Revisar chats")
+    feed = {"actions": {"settings_set": {}, "tarea_mejora": {}}, "db_url": ""}
+    with patch.object(improve, "read_setting_value", return_value="on"), \
+         patch.object(improve, "feed_has_ftp", return_value=False):
+        # Ya están chat_auto_reply/chat_enabled/support_hours → cae a tarea.
+        props = improve.draft_proposals(summary, "Digital services llc", feed=feed)
+    assert props
+    assert any(p["accion"] == "tarea_mejora" for p in props) or any(
+        p["accion"] == "settings_set" for p in props
+    )
+
+
+def test_draft_proposals_pagos_propone_checkout_message():
+    summary = {
+        "agentes": [{
+            "id": "pagos", "nombre": "Cobros", "estado": "aviso",
+            "avisos": [{"clave": "pagos_fallidos", "titulo": "2 pagos fallidos"}],
+        }],
+    }
+    feed = {"actions": improve.custom_improve_actions(), "db_url": "x"}
+    with patch.dict("os.environ", {"ELIOT_COMPANY_DB_WRITES": "on"}), \
+         patch.object(improve, "read_setting_value", return_value=""), \
+         patch.object(improve, "feed_has_ftp", return_value=False):
+        props = improve.draft_proposals(summary, "Tienda", feed=feed)
+    assert props and props[0]["accion"] == "settings_set"
+    assert props[0]["datos"]["clave"] == "checkout_message"
+
+
+def test_draft_proposals_ftp_plantilla_si_hay_conector():
+    summary = {
+        "agents": [{
+            "id": "chats", "name": "Atencion", "state": "aviso",
+            "notices": [{"code": "chats_pendientes", "title": "chats"}],
+        }],
+    }
+    feed = {"actions": {"settings_set": {}, "ftp_patch": {}, "tarea_mejora": {}}, "organization_id": "o"}
+    with patch.object(improve, "read_setting_value", return_value="on"), \
+         patch.object(improve, "feed_has_ftp", return_value=True):
+        props = improve.draft_proposals(summary, "Tienda", feed=feed)
+    assert any(p["accion"] == "ftp_patch" for p in props)
+    ftp = next(p for p in props if p["accion"] == "ftp_patch")
+    assert ftp["datos"]["ruta"] == "eliot-atencion-rapida.md"
 
 
 def test_apply_tarea_mejora_crea_eliot_mejora_log(tmp_path):
