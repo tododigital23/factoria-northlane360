@@ -137,6 +137,7 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
     :a.status==="failed"
      ?"El intento falló y quedó registrado. Mira el motivo abajo."
      :"Ejecución registrada. Actualiza para ver el resultado.");
+   if(a.status==="completed")setAutoNote("");
    setApproval(null);
    await refresh();
   }catch(err){
@@ -156,9 +157,14 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
  },[runs,cap,assigned,pending,workerId,busy]);
 
  useEffect(()=>{
-  if(rateRetry.current||busy||!assigned||!pending||!workerId||!runs)return;
+  if(!runs)return;
+  if(runs.some(r=>r.state==="completed")){
+   setAutoNote("");
+   return;
+  }
+  if(rateRetry.current||busy||!assigned||!pending||!workerId)return;
   const hit=runs.find(r=>r.state==="failed"&&r.error_code==="rate_limited");
-  if(!hit||runs.some(r=>r.state==="completed"||r.state==="running"))return;
+  if(!hit||runs.some(r=>r.state==="running"))return;
   rateRetry.current=true;
   setAutoNote("Tope de ritmo: reintento automático en 20 s…");
   const t=window.setTimeout(()=>{
@@ -173,11 +179,15 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
  const motorOff=cap!==null&&cap.enabled===false;
  const showGenerate=assigned&&pending&&!hasDraft;
  const showRetry=showGenerate&&(autoTried.current||!!error||runs!==null&&runs.some(r=>r.state==="failed"));
+ const visibleRuns=(!runs)?null:hasDraft
+  ?runs.filter(r=>r.state==="completed"&&!!r.report)
+  :runs;
+ const hiddenFails=hasDraft? (runs?.filter(r=>r.state==="failed").length||0):0;
 
  return <section className="task-analysis-monitor">
   <div className="analysis-run-heading"><strong>Progreso del encargo</strong><span>Automático</span></div>
   {busy&&runs===null&&<p>Cargando…</p>}
-  {autoNote&&<p role="status">{autoNote}</p>}
+  {!hasDraft&&autoNote&&<p role="status">{autoNote}</p>}
   {error&&<p role="alert">{error}</p>}
   {status&&<p role="status">{status}</p>}
   {motorOff&&<p role="status">Aviso: el motor IA figura deshabilitado para esta empresa. Revisa Railway (ejecutor + OpenAI + allowlist) o reintenta abajo.</p>}
@@ -190,13 +200,14 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
    </button>
   </p>}
   {!assigned&&pending&&<p role="status">Asigna un responsable (Programador IA); el borrador arrancará solo.</p>}
-  {runs&&runs.map(r=><article key={r.id} className="task-analysis-run">
+  {visibleRuns&&visibleRuns.map(r=><article key={r.id} className="task-analysis-run">
    <div className="analysis-run-meta"><strong>{r.state}</strong><span>{new Date(r.started_at).toLocaleString("es-ES")}</span></div>
    {r.report&&<ReportMarkdown content={r.report}/>}
    {r.error_code&&<p>{reasonLabel(r.error_code)}</p>}
    {r.state==="completed"&&r.report&&r.report.includes("datos reales de la base")&&
     <p role="status">Siguiente paso: esto es diagnóstico. Para <strong>aplicar</strong> cambios en la tienda ve a Operación tienda o escribe «mejora» en Telegram y confirma con «sí» (hace falta ELIOT_COMPANY_DB_WRITES=on).</p>}
   </article>)}
+  {hiddenFails>0&&<p role="status">Hubo {hiddenFails} intento{hiddenFails===1?"":"s"} fallido{hiddenFails===1?"":"s"} antes (p. ej. tope de ritmo); el borrador actual es el válido.</p>}
   <button type="button" className="button-outline" disabled={busy} onClick={()=>void refresh()}>{busy?"Actualizando…":"Actualizar"}</button>
  </section>;
 }
