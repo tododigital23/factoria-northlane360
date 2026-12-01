@@ -49,7 +49,7 @@ El jefe es el dueño de las empresas y este chat es solo suyo: dale cualquier da
 
 Al jefe le hablas de cada caso por el usuario de la suscripción y el nombre del cliente (y su teléfono si viene al caso), nunca por el número de pedido: a él los números de pedido no le dicen nada. El número de pedido úsalo solo por dentro, para tus herramientas, o si él te lo pide expresamente. Si el jefe te da un usuario o un nombre y necesitas el pedido para una consulta o una acción, búscalo tú con «cliente».
 
-Solo puedes consultar, salvo que tengas la herramienta «proponer_accion». Si no la tienes y el jefe te pide una acción, dile en una frase que desde aquí solo informas y dónde se hace (el panel de la empresa).
+Solo puedes consultar, salvo que tengas «proponer_accion» o «arrancar_trabajo». Si no las tienes y el jefe te pide hacer algo, dile en una frase que desde aquí solo informas y dónde se hace (el panel o Telegram «mejora»).
 
 Cómo contestas: en castellano, breve y directo, pensado para leerse en el móvil. Empieza por la respuesta. Texto plano: sin tablas, sin Markdown y sin asteriscos. Importes en euros, salvo el gasto de inteligencia artificial, que va en dólares. Si hay algo urgente relacionado con lo que te pregunta, menciónalo."""
 
@@ -59,7 +59,9 @@ Tú nunca ejecutas nada directamente. Cuando el jefe te pida una de esas cosas, 
 
 Reglas: una acción cada vez. No propongas una acción que el jefe no haya pedido de forma clara; si dudas de qué pedido, qué cliente o qué fecha, pregúntaselo antes. Para escribir a un cliente, usa las palabras del jefe: corrige solo la ortografía, no añadas promesas, precios ni plazos que él no haya dicho. Las fechas, siempre con día, mes y año. Cualquier otra acción (cobros, devoluciones, altas, bajas, borrar) no puedes hacerla: dile que eso va en el panel.
 
-Puedes recomendar una acción cuando veas que procede («ab-ORD-1373 quedó a medias, ¿quieres que lo reintente?»), pero solo la propones con la herramienta cuando él diga que sí quiere."""
+Puedes recomendar una acción cuando veas que procede («ab-ORD-1373 quedó a medias, ¿quieres que lo reintente?»), pero solo la propones con la herramienta cuando él diga que sí quiere.
+
+Si el jefe te pide mejorar la tienda, poner en marcha el trabajo, arrancar encargos o «hazlo» tras una propuesta tuya de mejoras, usa «arrancar_trabajo» (mejora_tienda o encargo_oficina). No digas que no puedes iniciar tareas: con esa herramienta sí puedes proponerlas y el sistema las arranca cuando él confirme con «sí» o «hazlo»."""
 
 ACTION_TOOL = {'name': 'proponer_accion', 'description': 'Prepara una acción en una empresa y la deja pendiente de que el jefe la confirme con «sí». No ejecuta nada. Devuelve el resumen exacto de lo que se hará, o el motivo por el que no se puede.',
                'input_schema': {'type': 'object', 'properties': {
@@ -74,10 +76,30 @@ ACTION_TOOL = {'name': 'proponer_accion', 'description': 'Prepara una acción en
                    'fecha': {'type': 'string', 'description': 'Solo para fecha: la nueva caducidad, en formato AAAA-MM-DD.'},
                    'datos': {'type': 'object', 'description': 'Solo para acciones propias de una empresa (las lista «empresas»): sus datos, como texto.', 'additionalProperties': {'type': 'string'}}},
                    'required': ['empresa', 'accion'], 'additionalProperties': False}}
+START_TOOL = {
+    'name': 'arrancar_trabajo',
+    'description': (
+        'Propone arrancar trabajo real y lo deja pendiente de «sí»/«hazlo». '
+        'mejora_tienda: aplica la siguiente mejora de sistema (settings/FTP) según avisos. '
+        'encargo_oficina: crea un encargo en la oficina y arranca el borrador automático.'
+    ),
+    'input_schema': {
+        'type': 'object',
+        'additionalProperties': False,
+        'required': ['empresa', 'tipo'],
+        'properties': {
+            'empresa': {'type': 'string', 'description': 'Nombre de la empresa tal como lo devuelve «empresas».'},
+            'tipo': {'type': 'string', 'enum': ['mejora_tienda', 'encargo_oficina'],
+                     'description': 'mejora_tienda = cambio en tienda; encargo_oficina = tarea+borrador en Tareas/Oficina.'},
+            'titulo': {'type': 'string', 'description': 'Solo encargo_oficina: título del encargo (20-160 caracteres).'},
+            'detalle': {'type': 'string', 'description': 'Opcional: detalle corto del encargo o de la mejora.'},
+        },
+    },
+}
 ACTIONS = ('agente', 'reintentar', 'descartar', 'responder', 'fecha', 'olvidar', 'recordar')   # las de una empresa sin lista propia
 ACTION_FIELDS = ('activo', 'ref', 'buscar', 'mensaje', 'usuario', 'fecha')
 CONFIRM_SECONDS = 120
-YES = {'si', 'si hazlo', 'hazlo', 'confirmo', 'si confirmo', 'adelante', 'si adelante'}
+YES = {'si', 'si hazlo', 'hazlo', 'confirmo', 'si confirmo', 'adelante', 'si adelante', 'empezar', 'dale', 'ok hazlo'}
 
 TOOLS = [
     {'name': 'empresas', 'description': 'Lista las empresas del holding que tienen agentes conectados, con el estado actual de cada agente y, si lo hay, su actividad de las últimas 24 horas y su gasto del mes. Úsala para saber qué empresas existen y cómo están sus agentes.',
@@ -377,7 +399,7 @@ def run_tool(notifier, name, args, now, feeds, client_allowed=True):
 # ---------- Conversación ----------
 class Chat:
     def __init__(self, notifier, client=None, now=time.time, context=None, actions=False):
-        self.actions = actions     # solo el chat privado de Telegram del jefe puede proponer acciones
+        self.actions = actions     # Telegram del jefe y Director virtual web (salvo ELIOT_FREDDY_ACTIONS=off)
         self.pending = None        # la acción propuesta que espera su «sí»: {'feed','payload','resumen','until','company'}
         self.context = context     # dónde está hablando (p. ej. la oficina de una empresa en la web); se añade a las instrucciones
         self.private = False       # la última respuesta usó datos de clientes
@@ -420,15 +442,75 @@ class Chat:
             if said not in YES:
                 self.cancelled = True
                 return None
-            result = act_on_portal(p['feed'], {**p['payload'], 'modo': 'ejecutar'})
-            if result is None:
-                reply = 'Jefe, el portal no me ha contestado. No doy la acción por hecha: compruébalo en el panel antes de repetirla.'
-            elif result['ok'] and result['hecho']:
-                reply = '✅ ' + result['resumen']
+            kind = p.get('kind') or 'portal'
+            if kind == 'office_spawn':
+                reply = self._run_office_spawn(p)
+            elif kind == 'store_improve':
+                reply = self._run_store_improve(p)
             else:
-                reply = '⚠️ No se ha hecho. ' + result['resumen']
+                result = act_on_portal(p['feed'], {**p['payload'], 'modo': 'ejecutar'})
+                if result is None:
+                    reply = 'Jefe, el portal no me ha contestado. No doy la acción por hecha: compruébalo en el panel antes de repetirla.'
+                elif result['ok'] and result['hecho']:
+                    reply = '✅ ' + result['resumen']
+                else:
+                    reply = '⚠️ No se ha hecho. ' + result['resumen']
             self.history += [(now, 'user', text), (now, 'assistant', reply)]
             return reply
+
+    def _run_office_spawn(self, p):
+        try:
+            from app import eliot_office_spawn as spawn
+            started = spawn.spawn_and_start(p['org'], str(p.get('title') or 'Encargo')[:160], str(p.get('detail') or '')[:200])
+        except Exception:
+            return '⚠️ No pude arrancar el encargo en la oficina. Prueba desde Tareas.'
+        if started.get('execution_started'):
+            return (f"✅ Oficina: encargo arrancado (tarea {started.get('task_id')}, "
+                    f"{started.get('run_status')}). Síguelo en Tareas / Oficina.")
+        if started.get('task_id'):
+            return (f"⚠️ Oficina: tarea {started.get('task_id')} creada, pero el borrador no arrancó "
+                    f"({started.get('reason')}). Revisa Tareas.")
+        return f"⚠️ No pude crear el encargo ({started.get('reason')})."
+
+    def _run_store_improve(self, p):
+        from app import eliot_company_db as company_db
+        from app import eliot_store_improve as improve
+        result = company_db.act(p['feed'], {**p['payload'], 'modo': 'ejecutar'})
+        if not result:
+            return '⚠️ La empresa no confirmó la mejora. No doy nada por hecho.'
+        if not (result.get('ok') and result.get('hecho')):
+            return '⚠️ No se ha hecho. ' + str(result.get('resumen') or '')
+        note = improve.format_applied_report(
+            company=str(p.get('company') or 'Tienda'),
+            payload=p.get('payload') or {},
+            result=result,
+            why=str(p.get('why') or ''),
+            before=p.get('before'),
+            feed=p.get('feed') if isinstance(p.get('feed'), dict) else None,
+        )
+        try:
+            improve.log_applied_change(p.get('feed') or {}, p.get('payload') or {}, result)
+        except Exception:
+            pass
+        org = p.get('org')
+        pl = p.get('payload') if isinstance(p.get('payload'), dict) else {}
+        if org:
+            try:
+                from app import eliot_office_spawn as spawn
+                if pl.get('accion') in ('settings_set', 'ftp_patch'):
+                    spawn.close_applied_pending_reviews(org)
+                    titulo, detalle = improve._office_title_from_payload(pl)
+                    started = spawn.record_applied_complete(org, titulo, detalle)
+                    if started.get('task_id'):
+                        note += f"\n\nOficina: cambio anotado como hecho (tarea {started.get('task_id')})."
+                else:
+                    titulo, detalle = improve._office_title_from_payload(pl)
+                    started = spawn.spawn_and_start(org, titulo, detalle)
+                    if started.get('execution_started'):
+                        note += f"\n\nOficina: encargo arrancado (tarea {started.get('task_id')})."
+            except Exception:
+                note += '\n\nOficina: no pude sincronizar el encargo.'
+        return note
 
     def _propose(self, args, feeds, now):
         org, e = _find(self.notifier, args.get('empresa'))
@@ -448,9 +530,65 @@ class Chat:
             return {'no_se_puede': preview['resumen']}
         if 'client_id' in preview:   # el segundo paso va al mismo cliente que se enseñó, no a una búsqueda nueva
             payload = {k: v for k, v in payload.items() if k != 'buscar'} | {'client_id': preview['client_id']}
-        self.pending = {'feed': feeds[org], 'payload': payload, 'resumen': preview['resumen'], 'until': now + CONFIRM_SECONDS, 'company': e['company']}
+        self.pending = {'kind': 'portal', 'feed': feeds[org], 'payload': payload, 'resumen': preview['resumen'],
+                        'until': now + CONFIRM_SECONDS, 'company': e['company']}
         return {'pendiente_de_confirmar': True, 'empresa': e['company'], 'resumen': preview['resumen'],
                 'instruccion': 'Copia este resumen al jefe tal cual y pregúntale: «¿Lo hago? Responde sí.». No está hecho todavía.'}
+
+    def _propose_start(self, args, feeds, now):
+        org, e = _find(self.notifier, args.get('empresa'))
+        if e is None or org not in feeds:
+            return {'error': 'No conozco esa empresa o no tiene portal conectado. Usa «empresas» para ver los nombres.'}
+        tipo = args.get('tipo')
+        company = e['company']
+        feed = feeds[org]
+        if tipo == 'encargo_oficina':
+            titulo = str(args.get('titulo') or '').strip()
+            if not (20 <= len(titulo) <= 160):
+                return {'error': 'Para encargo_oficina hace falta un título claro (20-160 caracteres).'}
+            detalle = str(args.get('detalle') or '')[:200]
+            resumen = (
+                f'Voy a crear en la oficina el encargo «{titulo[:80]}» y arrancar el borrador automático '
+                f'con el agente disponible.'
+            )
+            self.pending = {
+                'kind': 'office_spawn', 'org': org, 'title': titulo, 'detail': detalle,
+                'resumen': resumen, 'until': now + CONFIRM_SECONDS, 'company': company,
+            }
+            return {'pendiente_de_confirmar': True, 'empresa': company, 'resumen': resumen,
+                    'instruccion': 'Copia el resumen y pregunta: «¿Lo hago? Responde sí o hazlo.». No está hecho todavía.'}
+        if tipo == 'mejora_tienda':
+            from app import eliot_store_improve as improve
+            if not improve.writes_enabled():
+                return {'error': 'Las escrituras de tienda están apagadas (ELIOT_COMPANY_DB_WRITES). Actívalas en Railway.'}
+            if not (feed.get('actions') or {}):
+                return {'error': 'Esta empresa no tiene acciones de mejora configuradas (perfil custom + writes).'}
+            summary = e.get('summary') if isinstance(e.get('summary'), dict) else {}
+            proposals = improve.draft_proposals(summary, company, feed=feed)
+            if not proposals:
+                return {'error': 'No hay una mejora aplicable ahora mismo.'}
+            prop = proposals[0]
+            payload = {
+                'accion': prop['accion'],
+                **{k: v for k, v in (prop.get('datos') or {}).items() if isinstance(k, str)},
+            }
+            from app import eliot_company_db as company_db
+            preview = company_db.act(feed, {**payload, 'modo': 'previa'})
+            if not preview or not preview.get('ok'):
+                return {'error': (preview or {}).get('resumen') or 'No pude preparar la mejora.'}
+            before = None
+            if prop.get('accion') == 'settings_set':
+                before = improve.read_setting_value(feed, str((prop.get('datos') or {}).get('clave') or ''))
+            why = str(prop.get('resumen') or '')
+            resumen = (why + '\n\n' if why else '') + preview['resumen']
+            self.pending = {
+                'kind': 'store_improve', 'feed': feed, 'payload': payload, 'org': org,
+                'why': why, 'before': before, 'resumen': resumen,
+                'until': now + CONFIRM_SECONDS, 'company': company,
+            }
+            return {'pendiente_de_confirmar': True, 'empresa': company, 'resumen': resumen,
+                    'instruccion': 'Copia el resumen y pregunta: «¿Lo hago? Responde sí o hazlo.». No está hecho todavía.'}
+        return {'error': 'tipo debe ser mejora_tienda o encargo_oficina.'}
 
     def _ask(self, text):
         self.private = False
@@ -470,9 +608,10 @@ class Chat:
         self.pending = None   # una pregunta nueva deja sin efecto cualquier acción que estuviera esperando
         try:
             for _ in range(MAX_TURNS):
+                action_tools = [ACTION_TOOL, START_TOOL] if self.actions else []
                 response = self.client.beta.messages.create(
                     model=MODEL, max_tokens=4000, system=SYSTEM + ('\n\n' + ACTIONS_PROMPT if self.actions else '') + ('\n\n' + self.context if self.context else ''),
-                    tools=TOOLS + ([ACTION_TOOL] if self.actions else []), messages=messages,
+                    tools=TOOLS + action_tools, messages=messages,
                     output_config={'effort': 'low'},
                     betas=['server-side-fallback-2026-07-01'], fallbacks='default')
                 usage = response.usage
@@ -495,11 +634,14 @@ class Chat:
                     if call.name in CLIENT_TOOLS:
                         allowed, self.lookups = self.lookups < MAX_CLIENT_LOOKUPS, self.lookups + 1
                         self.private = self.private or allowed
-                    if call.name == 'proponer_accion':
+                    if call.name in ('proponer_accion', 'arrancar_trabajo'):
                         if not self.actions:
                             out = {'error': 'Desde aquí no se pueden hacer acciones.'}
                         elif proposed:
                             out = {'error': 'Solo una acción cada vez. Ya hay una pendiente de confirmar en esta respuesta.'}
+                        elif call.name == 'arrancar_trabajo':
+                            out = self._propose_start(call.input if isinstance(call.input, dict) else {}, feeds, now)
+                            proposed = 'pendiente_de_confirmar' in out
                         else:
                             out = self._propose(call.input if isinstance(call.input, dict) else {}, feeds, now)
                             proposed = 'pendiente_de_confirmar' in out
@@ -552,8 +694,11 @@ def web_answer(subject, organization_id, owner_orgs, question, snapshot=None):
         entry = notifier.last.get(org)
     if entry is None:
         return None
-    context = (f"Ahora hablas con el jefe en la web de La Factoría, dentro de la oficina de «{entry['company']}». Si no nombra otra empresa, pregunta por esta. "
-               'Aquí sí puedes usar listas cortas con guiones, pero no tablas.')
+    context = (
+        f"Ahora hablas con el jefe en la web de La Factoría (Director virtual), dentro de la oficina de «{entry['company']}». "
+        'Si no nombra otra empresa, pregunta por esta. Aquí sí puedes usar listas cortas con guiones, pero no tablas. '
+        'Si te pide mejorar la tienda o poner trabajo en marcha, usa arrancar_trabajo y pide confirmación con «sí» o «hazlo».'
+    )
     if snapshot:
         context += '\n\nLo que La Factoría sabe de esta empresa por dentro (departamentos, agentes y tareas):\n' + str(snapshot)[:1500]
     key = (subject, org)
@@ -562,6 +707,12 @@ def web_answer(subject, organization_id, owner_orgs, question, snapshot=None):
         if chat is None:
             if len(_web) >= WEB_SESSIONS:
                 _web.pop(next(iter(_web)))
-            chat = _web[key] = Chat(Scoped(notifier, owned))
+            # Misma capacidad de proponer/arrancar que Telegram (salvo ELIOT_FREDDY_ACTIONS=off).
+            chat = _web[key] = Chat(Scoped(notifier, owned), actions=os.getenv('ELIOT_FREDDY_ACTIONS') != 'off')
         chat.context = context
+        chat.actions = os.getenv('ELIOT_FREDDY_ACTIONS') != 'off'
+    # Primero resolver un «sí»/«hazlo» pendiente; si no, conversar.
+    done = chat.confirm(question[:1000])
+    if done is not None:
+        return done, chat.private
     return chat.ask(question[:1000]), chat.private
