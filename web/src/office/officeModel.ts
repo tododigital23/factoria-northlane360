@@ -81,7 +81,7 @@ export function buildAgents(workers:OverviewWorker[],departments:OfficeDepartmen
   let headline:string,step:string,activity:string;
   if(status==="working"){headline=w.task_title??"Trabajo en curso";step=PHASE_STEP[w.phase];activity=PHASE_STEP[w.phase];}
   else if(WAITING_PHASES.has(w.phase)){headline=w.task_title??PHASE_STEP[w.phase];step=PHASE_STEP[w.phase];activity=PHASE_STEP[w.phase];}
-  else if(req||mine.length){headline=req?.title??mine[0].title;step=status==="inactive"?"Pendiente hasta que actives al agente":"Encargo pendiente de iniciar";activity=status==="inactive"?"Inactivo · encargo pendiente":"Encargo pendiente";}
+  else if(req||mine.length){headline=req?.title??mine[0].title;step=status==="inactive"?"Pendiente hasta que actives al agente":"Encargo asignado · abre Tareas para ver el borrador o arrancar el análisis";activity=status==="inactive"?"Inactivo · encargo pendiente":"Encargo asignado";}
   else if(status==="inactive"){headline="Agente inactivo";step="Actívalo desde Trabajadores IA para que reciba trabajo";activity="Inactivo";}
   else {headline="Listo para su próxima tarea";step="Puedes pedirle una tarea cuando quieras";activity="Sin tarea en curso";}
   const needs:Need[]=mine.filter(x=>x.status==="blocked").map(x=>({id:x.id,title:x.title,kind:"blocked" as const}));

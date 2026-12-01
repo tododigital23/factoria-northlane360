@@ -15,6 +15,9 @@ import psycopg
 from app.eliot_document_analysis import documentary_enabled, generate_document_report
 from app.eliot_github_dispatch import verify_document, InvalidToolDocument
 from app.eliot_github_reader import read_document, GitHubSourceError
+from app.eliot_store_ops_reader import (
+    StoreOpsError, read_store_ops_document, verify_store_document,
+)
 
 log = logging.getLogger("eliot.document_worker")
 
@@ -152,13 +155,24 @@ def process_one(org, store=None):
     if job is None:
         return "idle"
     try:
-        document = read_document(str(org), job["repository"], job["path"])
-        count = verify_document(document, job["repository"], job["path"], job["sha"])
-        if document["ref"] != job["ref"]:
-            raise InvalidToolDocument("revision_mismatch")
-    except (GitHubSourceError, InvalidToolDocument) as exc:
-        reason = "source_changed" if isinstance(exc, InvalidToolDocument) else "source_unavailable"
+        repo = str(job["repository"])
+        if repo.startswith("company-db/"):
+            document = read_store_ops_document(str(org), repo, job["path"])
+            count = verify_store_document(document, repo, job["path"], job["sha"])
+            if document["ref"] != job["ref"]:
+                raise StoreOpsError("revision_mismatch")
+        else:
+            document = read_document(str(org), repo, job["path"])
+            count = verify_document(document, repo, job["path"], job["sha"])
+            if document["ref"] != job["ref"]:
+                raise InvalidToolDocument("revision_mismatch")
+    except InvalidToolDocument:
+        return store.finish(org, job, None, "source_changed")
+    except StoreOpsError as exc:
+        reason = "source_changed" if str(exc) == "revision_mismatch" else "source_unavailable"
         return store.finish(org, job, None, reason)
+    except GitHubSourceError:
+        return store.finish(org, job, None, "source_unavailable")
     store.verified(org, job, count)  # Must commit before reserving provider dispatch.
     budget = JobBudget(store, org, job)
     try:

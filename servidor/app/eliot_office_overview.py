@@ -14,8 +14,11 @@ def date(v):
  if not isinstance(v,datetime) or v.tzinfo is None:raise ValueError('Invalid timestamp')
  return v
 
-def summarize(org,departments,workers,tasks,histories,leases,reviews,now=None):
+def summarize(org,departments,workers,tasks,histories,leases,reviews,now=None,analysis_runs=None):
+ """analysis_runs: {task_id: [(run_id, status, started_at, finished_at), ...]} from my_analysis_runs.
+ Without it, assigned title-draft work never moves the agent out of «En espera»."""
  now=date(now or datetime.now(timezone.utc));depts=[];people=[];seen=set();assigned=Counter();signals={};recent=[];counts=Counter();unattributed=0
+ analysis_runs=analysis_runs or {}
  for row in departments[:MAX_DEPARTMENTS]:
   did,name=row
   if not isinstance(name,str) or identifier(did) in seen:raise ValueError('Invalid department')
@@ -66,6 +69,39 @@ def summarize(org,departments,workers,tasks,histories,leases,reviews,now=None):
   if bound is not None and phase:signals.setdefault(bound['id'],[]).append((phase,animation_until,j['id'],tid,title))
   elif phase:unattributed+=1
   recent.append({'id':j['id'],'run_id':j['run_id'],'task_id':tid,'task_title':title,'state':j['state'],'worker_id':bound['id'] if bound else None,'created_at':j['created_at'].isoformat(),'review_state':review,'needs_attention':attention})
+ # Title-draft / auto-analysis runs: same worker visibility as document jobs.
+ # Assign creates pending tasks; without this, agents stay «En espera» forever.
+ for task in tasks[:MAX_TASKS]:
+  tid,did,wid,title,status,created=task
+  tid=identifier(tid)
+  if wid is None or status not in {'pending','queued','running'}:
+   continue
+  assignee=identifier(wid)
+  worker=by_worker.get(assignee)
+  if worker is None or worker['recorded_state'] in {'inactive','blocked'}:
+   continue
+  if any(sig[0] in {'queued','preparing','reading','analyzing','awaiting_review','attention'} for sig in signals.get(assignee,[])):
+   continue
+  rows=analysis_runs.get(tid) or analysis_runs.get(str(tid)) or []
+  if not rows:
+   continue
+  run_id,run_status,started,finished=rows[0][:4]
+  identifier(run_id);date(started)
+  if finished is not None:
+   date(finished)
+  if run_status=='running':
+   phase,animation_until='analyzing',(now+timedelta(seconds=30)).isoformat()
+  elif run_status=='completed':
+   phase,animation_until='awaiting_review',None
+  elif run_status=='failed':
+   phase,animation_until='attention',None
+  else:
+   continue
+  signals.setdefault(assignee,[]).append((phase,animation_until,str(run_id),tid,title if isinstance(title,str) else 'Encargo'))
+  recent.append({'id':str(run_id),'run_id':str(run_id),'task_id':tid,'task_title':title if isinstance(title,str) else 'Encargo',
+                 'state':run_status,'worker_id':assignee,'created_at':started.isoformat(),
+                 'review_state':'pending' if run_status=='completed' else None,
+                 'needs_attention':run_status in {'failed','completed'},'kind':'title_draft'})
  priority={'attention':7,'awaiting_review':6,'analyzing':5,'reading':4,'preparing':3,'queued':2}
  for w in people:
   items=signals.get(w['id'],[]);running=[i for i in items if i[0] in {'preparing','reading','analyzing'}]

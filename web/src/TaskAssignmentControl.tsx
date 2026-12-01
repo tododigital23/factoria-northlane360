@@ -44,10 +44,15 @@ export function TaskAssignmentControl({
    }
    const result:unknown=await response.json();
    if(!result||typeof result!=="object")throw Error("Malformed reply");
-   const saved=result as {id:string;assignee_worker_id:string|null;execution_started:boolean};
-   if(saved.id!==taskId||saved.assignee_worker_id!==(selected||null)||saved.execution_started!==false)
+   const saved=result as {id:string;assignee_worker_id:string|null;execution_started:boolean;auto_reason?:string|null};
+   if(saved.id!==taskId||saved.assignee_worker_id!==(selected||null)||typeof saved.execution_started!=="boolean")
     throw Error("Unexpected confirmation");
-   setRequestKey("");setEditing(false);setFeedback("Responsable actualizado y registrado en el historial.");
+   setRequestKey("");setEditing(false);
+   setFeedback(saved.execution_started
+    ?"Responsable asignado: el borrador automático ya arrancó. Síguelo en el monitoreo de Tareas."
+    :saved.assignee_worker_id
+     ?("Responsable actualizado."+(saved.auto_reason?` Borrador no arrancó (${saved.auto_reason}).`:" Revisa el motor IA si no aparece borrador."))
+     :"Asignación retirada. Sin ejecución.");
    onAssigned();
   }catch{setFeedback("No llegó una confirmación válida. Reintenta sin cambiar la selección para evitar duplicados.");}
   finally{setBusy(false);}
@@ -64,7 +69,7 @@ export function TaskAssignmentControl({
       {localWorkers.map(w=><option key={w.id} value={w.id}>{w.name} · {w.state==="inactive"?"Inactivo":w.state}</option>)}
      </select>
     </label>
-    <p>Solo puedes elegir trabajadores del mismo departamento. La asignación no activa ni ejecuta ningún agente IA.</p>
+    <p>Solo trabajadores del mismo departamento. Al asignar, si el motor IA está activo, arranca el borrador automáticamente.</p>
     <div className="task-assignee-buttons">
      <button disabled={busy||selected===(assigneeWorkerId||"")} onClick={()=>void save()}> {busy?"Guardando…":"Confirmar asignación"} </button>
      <button type="button" className="button-outline" disabled={busy} onClick={()=>{setEditing(false);setFeedback("");setRequestKey("");}}>Cerrar</button>

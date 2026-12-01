@@ -11,6 +11,43 @@ from app import organizations_api as orgs
 from app.eliot_analysis_executor import generate_draft, is_enabled_for
 
 
+def _company_db_context(organization_id: str) -> str | None:
+    """Hechos acotados de la BD hosting cuando el conector existe; None si no hay."""
+    try:
+        from uuid import UUID as _UUID
+        from app.eliot_store_planning_sources import company_db_source
+        from app.eliot_store_feed import feed_from_connector
+        from app import eliot_company_db as cdb
+        org = _UUID(str(organization_id))
+        if company_db_source(org) is None:
+            return None
+        feed = feed_from_connector(org)
+        if not feed or feed.get("kind") != "database":
+            return None
+        lines = [
+            "Contexto de la base de datos de la empresa (hosting, solo lectura):",
+            f"- Perfil tienda: {feed.get('store_profile') or 'desconocido'}",
+        ]
+        summary, _err = cdb.summary(feed)
+        if summary and isinstance(summary.get("agentes"), list):
+            for a in summary["agentes"][:8]:
+                if not isinstance(a, dict):
+                    continue
+                name = str(a.get("nombre") or a.get("id") or "agente")[:60]
+                state = str(a.get("estado") or "?")[:30]
+                lines.append(f"- Vigilante {name}: {state}")
+        try:
+            ventas = cdb.query(feed, "ventas", {"periodo": "hoy"})
+        except Exception:
+            ventas = None
+        if isinstance(ventas, dict):
+            lines.append(f"- Cobros hoy: {ventas.get('cobros')} · importe {ventas.get('importe_eur')}")
+        text = "\n".join(lines)
+        return text[:1500] if len(lines) > 2 else None
+    except Exception:
+        return None
+
+
 def start_for_owner_task(organization_id, task_id, worker_id, subject: str) -> dict:
     """Devuelve {execution_started, run_status, run_id?, reason?} sin lanzar al caller del assign."""
     org, task, worker = str(organization_id), str(task_id), str(worker_id)
@@ -83,6 +120,11 @@ def start_for_owner_task(organization_id, task_id, worker_id, subject: str) -> d
         title,
         **({"verified_subject": subject, "request_key": run_key} if durable_enabled() else {}),
     )
+    if draft is not None:
+        # Si hay MySQL/hosting conectado, anteponer hechos de la tienda (sin inventar).
+        ctx = _company_db_context(org)
+        if ctx:
+            draft = ctx + "\n\n" + draft
     outcome = "completed" if draft is not None else "failed"
     failure = None if draft is not None else (reason or "internal_error")
     try:

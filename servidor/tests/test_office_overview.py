@@ -25,6 +25,16 @@ def test_idle_or_administratively_working_never_invents_live_execution():
  assert view()['workers'][0]['phase']=='available'
  r=view(workers=[(W,D,'Programador','Docs','working')]);assert r['workers'][0]['phase']=='unconfirmed' and r['workers'][0]['animation_until'] is None
 
+def test_title_draft_analysis_run_makes_agent_work_then_await_review():
+ run=uuid4()
+ running=summarize(ORG,DEPTS,WORKERS,TASKS,{},{},{},NOW,{str(T):[(run,'running',NOW-timedelta(seconds=5),None)]})
+ assert running['workers'][0]['phase']=='analyzing'
+ assert running['workers'][0]['animation_until'] is not None
+ assert running['workers'][0]['task_id']==str(T)
+ done=summarize(ORG,DEPTS,WORKERS,TASKS,{},{},{},NOW,{str(T):[(run,'completed',NOW-timedelta(minutes=1),NOW)]})
+ assert done['workers'][0]['phase']=='awaiting_review'
+ assert done['workers'][0]['animation_until'] is None
+
 @pytest.mark.parametrize('why',['expired_lease','expired_job','attention','cancel','inactive','changed_worker','missing_lease','changed_task'])
 def test_stale_uncertain_or_mismatched_records_do_not_animate(why):
  j=job();l=LEASE;workers=WORKERS;tasks=TASKS
@@ -67,9 +77,10 @@ def test_owner_auth_precedes_database():
  db.assert_not_called()
 
 def test_endpoint_uses_only_scoped_existing_readers_and_no_external_io():
- cur.reset_mock();cur.fetchall.side_effect=[DEPTS,WORKERS,TASKS,[job('completed')]];cur.fetchone.side_effect=[LEASE,(None,)]
+ cur.reset_mock();cur.fetchall.side_effect=[DEPTS,WORKERS,TASKS,[job('completed')],[]];cur.fetchone.side_effect=[LEASE,(None,)]
  with patch.object(api,'_owner',return_value='verified') as auth,patch.object(api,'_cursor',cursor):r=client.get(URL)
  assert r.status_code==200 and r.json()['workers'][0]['phase']=='awaiting_review'
  auth.assert_called_once_with(ORG,None,write=False)
  assert all(c.args[0].startswith('SELECT') and c.args[1][0]==ORG for c in cur.execute.call_args_list)
- assert len(cur.execute.call_args_list)==6
+ assert any('my_analysis_runs' in c.args[0] for c in cur.execute.call_args_list)
+ assert len(cur.execute.call_args_list)==7

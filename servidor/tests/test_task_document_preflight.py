@@ -120,3 +120,26 @@ def test_cross_company_task_does_not_become_accessible():
         result=client.post(URL,json=BODY,headers=AUTH)
     assert result.status_code==404
     read.assert_not_called()
+
+
+def test_company_db_preflight_uses_store_ops_not_github():
+    conn=connection()
+    db_repo="company-db/tienda"
+    db_path="docs/ops/pedidos.md"
+    db_sha="c"*40
+    body={"repository":db_repo,"path":db_path,"expected_sha":db_sha,"worker_id":WORKER}
+    store_doc={
+        "repository":db_repo,"path":db_path,"ref":"live","sha":db_sha,
+        "content":"# Pedidos\nDesde hosting\n","read_only":True,"sent_to_model":False,
+    }
+    with mocks(conn)[0],mocks(conn)[1],mocks(conn)[2], \
+         patch("app.eliot_store_ops_reader.read_store_ops_document",return_value=store_doc) as rd, \
+         patch("app.eliot_github_reader.read_document") as gh:
+        response=client.post(URL,json=body,headers=AUTH)
+    assert response.status_code==200,response.text
+    result=response.json()
+    assert result["source_type"]=="database"
+    assert result["repository"]==db_repo and result["sha"]==db_sha
+    assert result["sent_to_model"] is False
+    rd.assert_called_once()
+    gh.assert_not_called()

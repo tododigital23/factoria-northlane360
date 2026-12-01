@@ -913,8 +913,22 @@ def owner_assign_task(
                     cur.execute("SELECT eliot.owner_assign_task(%s,%s,%s,%s)",
                       (organization_id,task_id,body.worker_id,body.request_key))
                     assigned=cur.fetchone()[0]
-        return {"id":str(task_id),"assignee_worker_id":str(assigned) if assigned else None,
-                "execution_started":False}
+        auto={"execution_started":False,"run_status":None,"run_id":None,"reason":None}
+        # Misma regla que «Pedir una tarea»: al asignar a un trabajador, arranca el borrador.
+        if assigned is not None:
+            try:
+                from app import eliot_auto_analysis as auto_analysis
+                auto=auto_analysis.start_for_owner_task(
+                    organization_id,task_id,assigned,subject)
+            except Exception:
+                print("organizations: auto analysis falló tras assign",flush=True)
+                auto={"execution_started":False,"run_status":None,"run_id":None,"reason":"auto_failed"}
+        return {"id":str(task_id),
+                "assignee_worker_id":str(assigned) if assigned else None,
+                "execution_started":bool(auto.get("execution_started")),
+                "run_status":auto.get("run_status"),
+                "run_id":auto.get("run_id"),
+                "auto_reason":auto.get("reason")}
     except psycopg.errors.InsufficientPrivilege:
         raise HTTPException(status_code=403,detail="Not authorized to assign tasks") from None
     except psycopg.errors.InvalidParameterValue:
@@ -1310,6 +1324,45 @@ def owner_github_sources(organization_id: UUID, authorization: str | None = Head
     from app.eliot_github_reader import sources_status
     return sources_status(str(organization_id),check_connection=True)
 
+
+@router.get("/organizations/{organization_id}/sources/database")
+def owner_database_sources(organization_id: UUID, authorization: str | None = Header(default=None)):
+    """Hosted company DB as first-class documentary source (same shape as GitHub sources)."""
+    _require_company_owner(organization_id, authorization)
+    from app.eliot_store_planning_sources import company_db_source, list_owner_connectors
+    from app.eliot_tool_control_api import _cursor
+    subject = verified_identity(authorization)
+    with _cursor(subject) as cur:
+        connectors = list_owner_connectors(cur, organization_id)
+    source = company_db_source(organization_id, connectors)
+    if not source:
+        return {
+            "organization_id": str(organization_id),
+            "configured": False,
+            "connection_checked": True,
+            "connected": False,
+            "read_only": True,
+            "external_model_calls": False,
+            "kind": "database",
+            "repositories": [],
+        }
+    return {
+        "organization_id": str(organization_id),
+        "configured": True,
+        "connection_checked": True,
+        "connected": True,
+        "read_only": True,
+        "external_model_calls": False,
+        "kind": "database",
+        "repositories": [{
+            "full_name": source["repository"],
+            "ref": source["ref"],
+            "prefix": source["prefix"],
+            "label": source.get("label") or source["repository"],
+        }],
+    }
+
+
 @router.get("/organizations/{organization_id}/sources/github/documents")
 def owner_github_documents(
     organization_id: UUID,
@@ -1347,7 +1400,16 @@ def owner_database_documents(
     return {
         "organization_id": str(organization_id),
         "repository": repository,
-        "documents": [{"path": d["path"], "sha": d["sha"]} for d in docs],
+        "documents": [
+            {
+                "path": d["path"],
+                "sha": d["sha"],
+                "name": d.get("title") or d["path"].rsplit("/", 1)[-1],
+                "size": 0,
+                "title": d.get("title"),
+            }
+            for d in docs
+        ],
         "read_only": True,
         "sent_to_model": False,
         "kind": "database",
@@ -1416,15 +1478,17 @@ def owner_preflight_document_evidence(
     except (psycopg.Error,OSError,RuntimeError):
         raise HTTPException(status_code=503,detail="Document preflight unavailable") from None
 
-    from app.eliot_github_reader import read_document, GitHubSourceError
+    from app.eliot_store_ops_reader import read_authorized_document, StoreOpsError
+    from app.eliot_github_reader import GitHubSourceError
     try:
-        source=read_document(str(organization_id),body.repository,body.path)
-    except GitHubSourceError:
+        source=read_authorized_document(str(organization_id),body.repository,body.path)
+    except (GitHubSourceError, StoreOpsError):
         raise HTTPException(status_code=404,detail="Authorized document unavailable") from None
 
     if (source.get("sha","").casefold()!=body.expected_sha.casefold()
         or not isinstance(source.get("content"),str)):
         raise HTTPException(status_code=409,detail="Document revision changed; choose current SHA")
+    source_type="database" if str(body.repository).startswith("company-db/") else "github"
     return {
         "organization_id":str(organization_id),
         "task_id":str(task_id),
@@ -1434,7 +1498,7 @@ def owner_preflight_document_evidence(
         "ref":source["ref"],
         "sha":source["sha"],
         "size_bytes":len(source["content"].encode("utf-8")),
-        "source_type":"github",
+        "source_type":source_type,
         "source_verified":True,
         "read_only":True,
         "approval_created":False,
@@ -1463,12 +1527,15 @@ class DocumentaryRevokeRequest(BaseModel):
 
 def _documentary_capability(org: UUID, authorization: str | None):
     from app.eliot_document_analysis import documentary_enabled
+    from app.eliot_store_planning_sources import company_db_source
     _require_company_owner(org,authorization)
     enabled=documentary_enabled(str(org))
+    has_db=company_db_source(org) is not None
     return {"organization_id":str(org),"enabled":enabled,
             "capability":"document_analysis_v1",
             "requires_fresh_document_approval":True,
             "source_scope":"one_github_file_exact_sha",
+            "company_db_available":has_db,
             "external_tools_enabled":False,
             "store_at_provider":False,
             "max_document_characters":12000}
@@ -1492,13 +1559,20 @@ def approve_document_analysis(
     from app.eliot_document_analysis import documentary_enabled
     if not documentary_enabled(str(organization_id)):
         raise HTTPException(status_code=503,detail="Documentary model authorization disabled")
-    from app.eliot_github_reader import read_document,GitHubSourceError
+    from app.eliot_store_ops_reader import read_authorized_document, StoreOpsError
+    from app.eliot_github_reader import GitHubSourceError
     try:
-        doc=read_document(str(organization_id),body.repository,body.path)
-    except GitHubSourceError:
-        raise HTTPException(status_code=404,detail="Approved GitHub source unavailable") from None
+        doc=read_authorized_document(str(organization_id),body.repository,body.path)
+    except (GitHubSourceError, StoreOpsError):
+        detail=("Approved company database unavailable"
+                if str(body.repository).startswith("company-db/")
+                else "Approved GitHub source unavailable")
+        raise HTTPException(status_code=404,detail=detail) from None
     if doc["sha"].casefold()!=body.expected_sha.casefold():
-        raise HTTPException(status_code=409,detail="GitHub SHA has changed")
+        detail=("Company database document fingerprint changed"
+                if str(body.repository).startswith("company-db/")
+                else "GitHub SHA has changed")
+        raise HTTPException(status_code=409,detail=detail)
     subject=verified_identity(authorization)
     try:
         with psycopg.connect(**db_params()) as conn:
@@ -1592,7 +1666,6 @@ def execute_document_analysis(
     authorization: str | None = Header(default=None),
 ):
     from app.eliot_document_analysis import documentary_enabled,generate_document_report
-    from app.eliot_github_reader import read_document,GitHubSourceError
     subject=_require_approval_scope(authorization)
     if not documentary_enabled(str(organization_id)):
         raise HTTPException(status_code=503,detail="Documentary model execution disabled")
@@ -1625,16 +1698,17 @@ def execute_document_analysis(
     if not should_execute:
         return {"run_id":str(run_id),"status":status,
                 "already_claimed":True,"provider_called":False}
-    # The DB has atomically consumed ONE approval with the exact SHA.
-    # Check live GitHub against the approved tuple AGAIN, before model call.
+    # Re-check live source (GitHub or company-db) against the approved tuple before model call.
+    from app.eliot_store_ops_reader import read_authorized_document, StoreOpsError
+    from app.eliot_github_reader import GitHubSourceError
     doc=None
     failure=None
     try:
-        doc=read_document(str(organization_id),repo,path)
+        doc=read_authorized_document(str(organization_id),repo,path)
         if doc["sha"].casefold()!=sha.casefold() or doc["ref"]!=ref:
             doc=None
             failure="source_changed"
-    except GitHubSourceError:
+    except (GitHubSourceError, StoreOpsError):
         failure="source_unavailable"
 
     if doc is None:

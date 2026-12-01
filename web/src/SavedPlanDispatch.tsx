@@ -74,13 +74,22 @@ function DispatchPanel({evidence:e,planId,objective,onQueued}:Props){
   finally{if(!abort.signal.aborted){setBusy(false);locked.current=false;}}
  }
  async function operate(authorize=false){
-  if(storePlan){void operateStore();return;}
   if(locked.current||(authorize&&(!ready||!confirm||attempted)))return;locked.current=true;setBusy(true);setError('');setReady(false);setApproval(null);setConfirm(false);const abort=new AbortController();controller.current=abort;
   if(authorize)setAttempted(true);
   try{
-   await checkPlan(abort.signal);
+   if(storePlan)await checkStorePlan(abort.signal);else await checkPlan(abort.signal);
    const cap=await request(org+'/execution/documentary-capability',abort.signal);
-   if(cap.organization_id!==e.organization_id||cap.enabled!==true||cap.capability!=='document_analysis_v1'||cap.source_scope!=='one_github_file_exact_sha'||cap.requires_fresh_document_approval!==true||cap.external_tools_enabled!==false||cap.store_at_provider!==false)throw Error('Análisis documental GitHub no disponible');
+   const scopeOk=cap.source_scope==='one_github_file_exact_sha'
+    ||(storePlan&&cap.company_db_available===true)
+    ||cap.source_scope==='one_company_db_ops_document';
+   if(cap.organization_id!==e.organization_id||cap.enabled!==true||cap.capability!=='document_analysis_v1'||!scopeOk||cap.requires_fresh_document_approval!==true||cap.external_tools_enabled!==false||cap.store_at_provider!==false){
+    if(storePlan){
+     // Motor documental apagado: seguir por Operación tienda sin exigir GitHub.
+     setStoreReady(true);
+     throw Error('Motor documental no activo; usa Operación tienda mientras tanto.');
+    }
+    throw Error('Análisis documental no disponible');
+   }
    const engine=await request(org+'/execution/durable-document-capability',abort.signal);
    if(engine.organization_id!==e.organization_id||engine.capability!=='durable_document_analysis_v1'||engine.provider_called!==false)throw Error('Motor documental no disponible');
    if(!abort.signal.aborted)setObjectiveSupported(engine.plan_objective_supported===true);
@@ -90,40 +99,31 @@ function DispatchPanel({evidence:e,planId,objective,onQueued}:Props){
     if(ack.organization_id!==e.organization_id||ack.task_id!==e.task_id||!matches(ack)||!uuid.test(ack.approval_id)||ack.state!=='approved'||ack.provider_called!==false)throw Error('Permiso no confirmado');savedId=ack.approval_id;
    }
    const approvals=await readApprovals(abort.signal);if(savedId&&!approvals.some(a=>a.id===savedId))throw Error('Permiso no recuperado');
-   await checkPlan(abort.signal);if(abort.signal.aborted)return;setApproval(approvals.find(a=>!savedId||a.id===savedId)||null);setReady(true);
+   if(storePlan)await checkStorePlan(abort.signal);else await checkPlan(abort.signal);
+   if(abort.signal.aborted)return;setApproval(approvals.find(a=>!savedId||a.id===savedId)||null);setReady(true);
   }catch(err){if(!abort.signal.aborted)setError(err instanceof Error?err.message:'No se pudo confirmar el plan o su permiso. Actualiza el estado antes de actuar; no se repetirá ninguna solicitud automáticamente.');}
   finally{if(!abort.signal.aborted){setBusy(false);locked.current=false;}}
  }
- if(storePlan){
-  return <section className="store-plan-dispatch" aria-label="Paso operativo de tienda">
-   <h3>Paso de operación de tienda</h3>
-   <p><strong>No uses análisis GitHub ni OpenAI en este paso.</strong> Es un plan de la base de la empresa ({e.path}).</p>
-   <p>{objective}</p>
-   <p>Área: <code>{e.path}</code> · SHA <code>{e.sha.slice(0,12)}…</code></p>
-   <button type="button" disabled={busy} onClick={()=>void operateStore()}>{busy?'Comprobando…':(storeReady?'Volver a comprobar':'Comprobar plan de tienda')}</button>
-   {error&&<p role="status">{error}</p>}
-   {storeReady&&<div role="status">
-    <p><strong>Listo.</strong> Las tareas ya están en el seguimiento. Sigue aquí:</p>
-    <ol>
-     <li>Abre la empresa → <strong>Operación tienda</strong> → Actualizar estado.</li>
-     <li>Activa rutinas en <strong>Tareas recurrentes</strong> (pedidos, fallos, email).</li>
-     <li>Mira avisos en la campana de Freddy / Telegram.</li>
-    </ol>
-    <button type="button" onClick={()=>onQueued()}>Entendido, actualizar seguimiento</button>
-   </div>}
-  </section>;
- }
- return <section aria-label="Preparar envío del plan guardado">
-  <h3>Preparar este plan para el trabajador</h3>
+ return <section aria-label={storePlan?"Paso operativo de tienda":"Preparar envío del plan guardado"}>
+  <h3>{storePlan?"Informe desde la base de la empresa":"Preparar este plan para el trabajador"}</h3>
   <p>{objective} · {e.path} · SHA <code>{e.sha}</code></p>
-  <p>El informe puede orientarse al objetivo guardado cuando esa capacidad esté disponible y lo autorices. El alcance sigue limitado a este archivo; todavía no descompone objetivos en varios trabajos.</p>
-  <button type="button" disabled={busy} onClick={()=>void operate()}>Comprobar plan y permisos actuales</button>
+  <p>{storePlan
+   ?"Los datos salen del conector MySQL/hosting (company-db), no de GitHub. Autoriza el área operativa y encola el informe."
+   :"El informe puede orientarse al objetivo guardado cuando esa capacidad esté disponible y lo autorices. El alcance sigue limitado a este archivo."}</p>
+  <button type="button" disabled={busy} onClick={()=>void operate()}>{busy?'Comprobando…':'Comprobar plan y permisos actuales'}</button>
+  {storePlan&&<button type="button" className="button-outline" disabled={busy} onClick={()=>void operateStore()}>{storeReady?'Volver a comprobar Operación tienda':'Solo comprobar Operación tienda'}</button>}
   {error&&<p role="alert">{error}</p>}
+  {storeReady&&!ready&&storePlan&&<div role="status">
+   <p>También puedes seguir en <strong>Operación tienda</strong> / Telegram sin informe documental.</p>
+   <button type="button" onClick={()=>onQueued()}>Entendido, actualizar seguimiento</button>
+  </div>}
   {ready&&<>
    <p>Plan activo, sin envío y con alcance vigente según la última consulta. La cola volverá a comprobarlo.</p>
-   <GitHubToolReadControl key={planId} evidence={e}/>
+   {!storePlan&&<GitHubToolReadControl key={planId} evidence={e}/>}
    {!approval&&<>
-    <p>Autorizar comprueba el archivo en GitHub y prepara un permiso de 15 minutos para UN posible informe en OpenAI. No lo envía ni crea un trabajo. El envío posterior requiere otra confirmación y puede consumir tokens de pago.</p>
+    <p>{storePlan
+     ?"Autorizar vuelve a leer la base de la empresa y prepara un permiso de 15 minutos para UN informe. No lo envía todavía."
+     :"Autorizar comprueba el archivo en GitHub y prepara un permiso de 15 minutos para UN posible informe en OpenAI. No lo envía ni crea un trabajo."}</p>
     <label><input type="checkbox" checked={confirm} disabled={busy||attempted} onChange={v=>setConfirm(v.target.checked)}/>Autorizo preparar el permiso para este documento y SHA.</label>
     <button type="button" disabled={busy||attempted||!confirm} onClick={()=>void operate(true)}>Autorizar documento del plan</button>
    </>}

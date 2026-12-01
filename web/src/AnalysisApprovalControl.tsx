@@ -71,7 +71,7 @@ export function AnalysisApprovalControl({
     const list=await refresh({keepSuccess:true,clearError:false});
     const live=list?.find(isLive);
     if(resp.status===409&&live){
-     setError("Ya hay una autorización vigente. Baja a «Primer análisis IA» → Comprobar ejecutor.");
+     setError("Ya hay una autorización vigente. Usa «Generar borrador ahora» en Progreso del encargo (arriba).");
      return;
     }
     setError("No se creó la autorización (HTTP "+resp.status+")"+(detail?": "+detail:"")+". Reintenta.");
@@ -83,7 +83,27 @@ export function AnalysisApprovalControl({
    if(typeof saved.approval_id!=="string"||saved.organization_id!==organizationId||
       saved.task_id!==taskId||saved.worker_id!==workerId||
       saved.capability!=="analysis_draft_v1"||saved.execution_started!==false)throw Error("Confirmación inválida");
-   setLastSuccess("Autorización creada (15 min). Ahora baja a «Primer análisis IA» → Comprobar ejecutor → Preparar ejecución → Confirmar y generar borrador.");
+   // Tras autorizar, intentar generar el borrador en el mismo gesto (sin el laberinto del ejecutor).
+   const runKey=crypto.randomUUID();
+   const runUrl=endpoint.replace(/\/analysis-approvals$/,"/analysis-runs");
+   const runResp=await fetch(runUrl,{
+    method:"POST",
+    headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},
+    body:JSON.stringify({approval_id:saved.approval_id,request_key:runKey})
+   });
+   if(runResp.ok){
+    const outcome:unknown=await runResp.json();
+    const st=outcome&&typeof outcome==="object"?(outcome as {status?:string}).status:null;
+    setLastSuccess(st==="completed"
+     ?"Autorizado y borrador generado. Mira «Progreso del encargo» arriba."
+     :st==="failed"
+      ?"Autorizado, pero el borrador falló. Mira el motivo en Progreso del encargo."
+      :"Autorizado; ejecución registrada. Actualiza el progreso del encargo.");
+   }else if(runResp.status===503){
+    setLastSuccess("Autorización creada. El motor IA está apagado para esta empresa (Railway: ejecutor + OpenAI + allowlist).");
+   }else{
+    setLastSuccess("Autorización creada. No se pudo generar ahora (HTTP "+runResp.status+"); usa «Generar borrador ahora» arriba.");
+   }
    await refresh({keepSuccess:true});
   }catch{setError("No recibimos confirmación válida; reintenta.");}
   finally{setBusy(false);}
@@ -123,9 +143,9 @@ export function AnalysisApprovalControl({
    <span>Duración máxima: 15 minutos</span>
   </div>
   <p>Esto solo permite generar un borrador a partir del título. No abre GitHub ni ejecuta el motor grande.</p>
-  {active&&<p role="status">Autorización vigente hasta {new Date(active.expires_at).toLocaleString("es-ES")}. Baja a «Primer análisis IA» y pulsa «Comprobar ejecutor».</p>}
+  {active&&<p role="status">Autorización vigente hasta {new Date(active.expires_at).toLocaleString("es-ES")}. Preferible: «Generar borrador ahora» en Progreso del encargo.</p>}
   {eligible&&!active&&<button type="button" disabled={busy} onClick={()=>void authorizeNow()}>
-   {busy?"Creando autorización…":"Crear autorización ahora (15 min)"}
+   {busy?"Autorizando y generando…":"Autorizar y generar borrador (15 min)"}
   </button>}
   {!eligible&&<p role="status">Requiere tarea pendiente y Programador IA en estado idle (disponible).</p>}
   <button type="button" className="button-outline" disabled={busy} onClick={()=>void refresh()}>{busy?"Comprobando…":"Actualizar lista"}</button>

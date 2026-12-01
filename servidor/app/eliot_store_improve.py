@@ -295,6 +295,7 @@ def apply_tarea_mejora(feed: dict, payload: dict) -> dict:
     url = feed.get("db_url") or ""
     from app.eliot_company_db import _sql_engine, table_columns_safe
     cols = table_columns_safe(url, "store_activity_log")
+    wrote = False
     if cols:
         msg_col = next((c for c in ("message", "detail", "body", "description", "text") if c in cols), None)
         title_col = next((c for c in ("title", "action", "event", "type") if c in cols), None)
@@ -306,7 +307,6 @@ def apply_tarea_mejora(feed: dict, payload: dict) -> dict:
                 fields.append(title_col)
             if msg_col:
                 fields.append(msg_col)
-            # minimal insert
             try:
                 cols_sql = ", ".join(fields)
                 vals = []
@@ -316,11 +316,21 @@ def apply_tarea_mejora(feed: dict, payload: dict) -> dict:
                     vals.append(":d")
                 with engine.begin() as conn:
                     conn.execute(text(f"INSERT INTO store_activity_log ({cols_sql}) VALUES ({', '.join(vals)})"), params)
-                return {"ok": True, "hecho": True, "resumen": f"Tarea de mejora registrada: {titulo.strip()}."}
+                wrote = True
             except Exception as exc:
                 print("store_improve: tarea_mejora FALLÓ:", type(exc).__name__, flush=True)
+                return {
+                    "ok": False,
+                    "hecho": False,
+                    "resumen": f"No pude escribir en store_activity_log ({type(exc).__name__}).",
+                }
+    if wrote:
+        return {"ok": True, "hecho": True, "resumen": f"Tarea de mejora registrada en la base: {titulo.strip()}."}
     return {
-        "ok": True,
-        "hecho": True,
-        "resumen": f"Tarea de mejora anotada: {titulo.strip()}. Revisala en el panel / activity log.",
+        "ok": False,
+        "hecho": False,
+        "resumen": (
+            f"No hay tabla store_activity_log usable en la base hosting para «{titulo.strip()}». "
+            "Crea esa tabla o usa settings_set/ftp_patch. No doy la mejora por aplicada."
+        ),
     }

@@ -54,7 +54,7 @@ it("selección sincronizada entre «Tu equipo», el plano y la barra inferior",a
  expect(within(team()).getByRole("button",{name:"Gestor de pedidos · Disponible"}).getAttribute("aria-pressed")).toBe("true");
  const bar2=screen.getByRole("region",{name:"Agente seleccionado: Gestor de pedidos"});
  expect(within(bar2).getByText("Listo para su próxima tarea")).toBeTruthy();expect(within(bar2).getByText("◷ Sin tarea registrada")).toBeTruthy();
- fireEvent.click(within(bar2).getByRole("button",{name:"Abrir módulo ↗"}));expect(navigate).toHaveBeenCalledWith("Asignaciones");
+ fireEvent.click(within(bar2).getByRole("button",{name:"Ir a Tareas ↗"}));expect(navigate).toHaveBeenCalledWith("Tareas");
 });
 it("muestra el encargo actual registrado del agente",async()=>{
  view();await screen.findByText("5 trabajando");
@@ -112,7 +112,7 @@ it("con WebGL la escena no lleva rótulos fijos: al elegir un agente sale su boc
  fireEvent.click(within(team()).getByRole("button",{name:"Agente de email · Trabajando"}));
  const b=screen.getByRole("dialog",{name:"Hablando con Agente de email"});
  expect(b.textContent).toMatch(/Estoy con «/);
- for(const n of ["Pedir una tarea →","💬 Hablar","Abrir módulo ↗"])expect(within(b).getByRole("button",{name:n})).toBeTruthy();
+ for(const n of ["Seguir en Tareas ↗","Otra tarea","💬 Hablar"])expect(within(b).getByRole("button",{name:n})).toBeTruthy();
  fireEvent.click(within(b).getByRole("button",{name:"💬 Hablar"}));expect(screen.getByRole("dialog",{name:"Chat con Agente de email"})).toBeTruthy();
  fireEvent.click(within(screen.getByRole("dialog",{name:"Chat con Agente de email"})).getByRole("button",{name:"Cerrar"}));
  fireEvent.click(within(b).getByRole("button",{name:"Cerrar y volver a toda la oficina"}));expect(screen.queryByRole("dialog",{name:/^Hablando con /})).toBeNull();

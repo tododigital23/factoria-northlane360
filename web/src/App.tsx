@@ -206,7 +206,8 @@ export default function App(){
  key={t.id+":"+(t.assignee_worker_id||"none")} organizationId={selectedCompany} taskId={t.id}
  departmentId={t.department_id} assigneeWorkerId={t.assignee_worker_id}
  workers={workers} status={t.status} onAssigned={loadTasks}/>}
- <TaskAnalysisMonitor key={t.id+":monitor"} organizationId={selectedCompany} taskId={t.id}/>
+ <TaskAnalysisMonitor key={t.id+":monitor"} organizationId={selectedCompany} taskId={t.id}
+  workerId={t.assignee_worker_id} workerState={workers.find(w=>w.id===t.assignee_worker_id)?.state??null} taskStatus={t.status}/>
  <TaskEventHistory key={t.id+":"+t.status+":"+(t.assignee_worker_id||"none")} organizationId={selectedCompany} taskId={t.id}/>
  {companies.find(c=>c.id===selectedCompany)?.role==="owner"&&<TaskStatusControls organizationId={selectedCompany} taskId={t.id} status={t.status} onChanged={loadTasks}/>}
  <details className="task-advanced"><summary>Avanzado (autorización manual y diagnóstico)</summary>

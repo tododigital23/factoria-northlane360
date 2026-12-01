@@ -39,7 +39,7 @@ it("envía el payload exacto una sola vez aunque se pulse dos veces",async()=>{
  expect(init.method).toBe("POST");expect(init.headers.Authorization).toBe("Bearer opaque");
  const b=body(0);expect(Object.keys(b).sort()).toEqual(["deliverable","request","request_key"]);expect(b.request).toBe("Tres ideas de campaña");expect(b.deliverable).toBe("Una lista");expect(b.request_key).toMatch(uuid);
  finish(new Response(JSON.stringify(ack),{status:201}));
- await screen.findByText("Encargo registrado");expect(created).toHaveBeenCalledWith(ack);expect(screen.getByText(/No se ha iniciado ninguna ejecución/)).toBeTruthy();
+ await screen.findByText("Encargo registrado");expect(created).toHaveBeenCalledWith(ack);expect(screen.getByText(/Revisa el estado en Tareas/)).toBeTruthy();
 });
 it("sin resultado esperado envía deliverable null",async()=>{
  server.mockResolvedValue(new Response(JSON.stringify(ack),{status:201}));view();fireEvent.change(area(),{target:{value:"Tres ideas de campaña"}});fireEvent.click(submit());
@@ -63,9 +63,10 @@ it("503/404: deshabilita con nota neutral de actualización del servidor",async(
  await screen.findByRole("alert");expect(screen.getAllByText(/disponible al actualizar el servidor/).length).toBeGreaterThan(0);expect((submit() as HTMLButtonElement).disabled).toBe(true);
  cleanup();view({available:false});expect(screen.getByRole("note").textContent).toMatch(/disponible al actualizar el servidor/);fireEvent.change(area(),{target:{value:"Tres ideas de campaña"}});expect((submit() as HTMLButtonElement).disabled).toBe(true);
 });
-it("rechaza un acuse incoherente (ejecución iniciada) sin darlo por registrado",async()=>{
- server.mockResolvedValue(new Response(JSON.stringify({...ack,execution_started:true}),{status:201}));view();fireEvent.change(area(),{target:{value:"Tres ideas de campaña"}});fireEvent.click(submit());
- expect((await screen.findByRole("alert")).textContent).toMatch(/no es coherente/);expect(created).not.toHaveBeenCalled();
+it("acepta un acuse con borrador automático en marcha",async()=>{
+ const started={...ack,execution_started:true,run_status:"completed",run_id:"11111111-1111-4111-8111-111111111111"};
+ server.mockResolvedValue(new Response(JSON.stringify(started),{status:201}));view();fireEvent.change(area(),{target:{value:"Tres ideas de campaña"}});fireEvent.click(submit());
+ await screen.findByText("Encargo en marcha");expect(created).toHaveBeenCalledWith(started);expect(screen.getByText(/ya está generando el borrador/)).toBeTruthy();
 });
 it("avisa de que con el agente inactivo la tarea queda pendiente",()=>{
  view({agent:{...agent,status:"inactive"}});expect(screen.getByText(/quedará pendiente hasta que lo actives/)).toBeTruthy();

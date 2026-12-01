@@ -22,7 +22,13 @@ type Capability={
  organization_id:string;enabled:boolean;capability:string;
  source_scope:string;requires_fresh_document_approval:boolean;
  external_tools_enabled:boolean;store_at_provider:boolean;
+ company_db_available?:boolean;
 };
+function scopeOk(capability:Capability,repository:string){
+ if(capability.source_scope==="one_github_file_exact_sha")return true;
+ if(capability.company_db_available===true&&repository.startsWith("company-db/"))return true;
+ return capability.source_scope==="one_company_db_ops_document";
+}
 const api=API_ROOT+"/v1/me/organizations/";
 
 export function DocumentaryAnalysisControl({evidence}: {evidence:Evidence}){
@@ -63,7 +69,7 @@ export function DocumentaryAnalysisControl({evidence}: {evidence:Evidence}){
    const capability=data as Capability;
    if(capability.organization_id!==evidence.organization_id||
      capability.capability!=="document_analysis_v1"||
-     capability.source_scope!=="one_github_file_exact_sha"||
+     !scopeOk(capability,evidence.repository)||
      capability.requires_fresh_document_approval!==true||
      capability.external_tools_enabled!==false||
      capability.store_at_provider!==false||

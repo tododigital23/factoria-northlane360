@@ -32,7 +32,7 @@ describe("estado del agente y progreso por fase real",()=>{
  it("muestra el encargo pendiente y su fecha; si el agente está inactivo lo advierte",()=>{
   const req={task_id:"t9",worker_id:"w1",department_id:"d1",title:"Ideas de campaña",request:"x".repeat(20),deliverable:null,task_status:"pending",created_at:"2026-11-17T10:00:00Z"};
   const [a]=buildAgents([w()],[dep],[],[req]);
-  expect(a).toMatchObject({status:"available",headline:"Ideas de campaña",step:"Encargo pendiente de iniciar",lastAssignedAt:"2026-11-17T10:00:00Z"});
+  expect(a).toMatchObject({status:"available",headline:"Ideas de campaña",step:"Encargo asignado · abre Tareas para ver el borrador o arrancar el análisis",lastAssignedAt:"2026-11-17T10:00:00Z"});
   const [b]=buildAgents([w({recorded_state:"inactive",phase:"inactive"})],[dep],[],[req]);
   expect(b).toMatchObject({status:"inactive",step:"Pendiente hasta que actives al agente"});
  });
@@ -105,7 +105,7 @@ describe("validación estricta de respuestas nuevas",()=>{
   expect(validTaskRequests({enabled:true,requests:Array(51).fill(r)})).toBe(false);
   const ack={organization_id:"o",worker_id:"w",task_id:"t",department_id:"d",title:"T",status:"pending",replayed:false,execution_started:false};
   expect(validRequestAck(ack,"o","w")).toBe(true);
-  expect(validRequestAck({...ack,execution_started:true},"o","w")).toBe(false);
+  expect(validRequestAck({...ack,execution_started:true},"o","w")).toBe(true);
   expect(validRequestAck({...ack,worker_id:"otro"},"o","w")).toBe(false);
   expect(validRequestAck({...ack,status:"running"},"o","w")).toBe(false);
  });

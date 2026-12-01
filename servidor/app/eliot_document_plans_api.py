@@ -49,20 +49,31 @@ def plans(organization_id:UUID,task_id:UUID,authorization:str|None=Header(defaul
 def create(organization_id:UUID,task_id:UUID,body:CreatePlan,authorization:str|None=Header(default=None)):
  subject=_owner(organization_id,authorization,write=True)
  if len(body.objective.strip())<10:raise HTTPException(422,'Objective required')
- source=next((s for s in sources_for(str(organization_id))
-   if f"{s['owner']}/{s['repo']}"==body.repository and s['ref']==body.ref
-   and body.path.startswith(s['prefix'])),None)
- if source is None or '..' in body.path.split('/') or '' in body.path.split('/') or not body.path.casefold().endswith(EXTENSIONS):
-  raise HTTPException(409,'Plan source not configured for organization')
+ from app.eliot_store_planning_sources import matches_step, canonical_store_path
+ path=body.path
+ repository=body.repository
+ ref=body.ref
+ sha=body.sha
+ if repository.startswith('company-db/'):
+  path=canonical_store_path(path)
+  if not matches_step(organization_id,repository,ref,path,sha):
+   raise HTTPException(409,'Plan source not configured for organization')
+ else:
+  source=next((s for s in sources_for(str(organization_id))
+    if f"{s['owner']}/{s['repo']}"==repository and s['ref']==ref
+    and path.startswith(s['prefix'])),None)
+  if source is None or '..' in path.split('/') or '' in path.split('/') or not path.casefold().endswith(EXTENSIONS):
+   raise HTTPException(409,'Plan source not configured for organization')
  with _cursor(subject) as cur:
   if not ready(cur):raise HTTPException(503,'Document plan migration unavailable')
   cur.execute('SELECT eliot.owner_create_document_plan(%s,%s,%s,%s,%s,%s,%s,%s,%s)',
-   (organization_id,task_id,body.worker_id,body.objective,body.repository,body.path,body.ref,body.sha,body.request_key))
+   (organization_id,task_id,body.worker_id,body.objective,repository,path,ref,sha,body.request_key))
   row=cur.fetchone()
   if not row or not isinstance(row[0],UUID):raise HTTPException(503,'Plan save unconfirmed')
   plan_id=row[0]
  return {'organization_id':str(organization_id),'task_id':str(task_id),'plan_id':str(plan_id),
-         'provider_called':False,'execution_started':False,'source_verified':False}
+         'provider_called':False,'execution_started':False,'source_verified':False,
+         'source_kind':'database' if repository.startswith('company-db/') else 'github'}
 
 class ControlPlan(StrictRequest):
  action:Literal['pause','resume','cancel']
