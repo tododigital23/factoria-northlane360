@@ -430,3 +430,17 @@ def test_said_yes_y_wants_start():
     assert fc._said_yes('Sí') and fc._said_yes('hazlo') and fc._said_yes('aplica las mejoras mencionadas')
     assert not fc._said_yes('no') and not fc._said_yes('vale')
     assert fc._wants_start('aplica las mejoras') and fc._wants_start('hazlo') and not fc._wants_start('¿ventas de hoy?')
+
+
+def test_web_hazlo_sin_notifier_siembra_y_arma_encargo(monkeypatch):
+    """Si el notifier de Telegram no está o no conoce la empresa, «hazlo» igual arma un encargo."""
+    monkeypatch.setenv('ANTHROPIC_API_KEY', 'k')
+    monkeypatch.delenv('ELIOT_FREDDY_ACTIONS', raising=False)
+    fc._web.clear()
+    monkeypatch.setattr(nt, '_notifier', None)
+    with patch.object(nt, 'companies', return_value=[]), \
+            patch('app.eliot_office_spawn.spawn_and_start', return_value={'task_id': 'solo-web', 'execution_started': True, 'run_status': 'running'}):
+        first, _ = fc.web_answer('auth0|jefe', ORG, [ORG], 'hazlo', {'empresa': 'Digital services llc'}, company_name='Digital services llc')
+        assert '¿Lo hago?' in first and fc._web[('auth0|jefe', ORG)].pending['kind'] == 'office_spawn'
+        done, _ = fc.web_answer('auth0|jefe', ORG, [ORG], 'hazlo', company_name='Digital services llc')
+        assert 'solo-web' in done and done.startswith('✅')

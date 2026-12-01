@@ -102,8 +102,10 @@
 .eliot-voice-mic{background:#394dac!important;white-space:nowrap}
 .eliot-voice-mic.active{background:#16108e!important}
 .eliot-stop-voice{align-self:start;background:#fff;border:1px solid #a2ace0;border-radius:10px;padding:8px 13px;color:#343b5b;font-size:var(--fs-2)}
-.eliot-voice-status{background:#433ae9;color:#2f3553;padding:10px 12px;border-radius:10px;font-size:var(--fs-2)}
-.eliot-voice-error{color:#3b4da3;font-size:var(--fs-2)}
+.eliot-voice-status{background:#eef0f8;color:#1e2438;padding:10px 12px;border-radius:10px;font-size:var(--fs-2);border:1px solid #cfd5ea}
+.eliot-voice-status p{margin:0 0 8px;color:#1e2438}
+.eliot-voice-status button{background:#fff;border:1px solid #a8b0d0;border-radius:8px;color:#243056;padding:7px 11px;font-size:var(--fs-2)}
+.eliot-voice-error{color:#8b1e2d;font-size:var(--fs-2)}
 @media(prefers-reduced-motion:reduce){.eliot-hologram.is-listening .eliot-orbit.outer,.eliot-hologram.is-speaking .eliot-core{animation:none}}
 @media(max-width:620px){.eliot-voice-mic{width:100%}}
 

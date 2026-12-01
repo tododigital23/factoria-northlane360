@@ -770,7 +770,9 @@ def eliot_company_chat(
                     "conteos": {"pendientes": pending_n, "bloqueadas": blocked_n, "en_ejecucion": running_n, "muestra": len(tasks)},
                     "actividad": [{"tipo": a.get("event_type"), "tarea": a.get("task_title")} for a in activity[:20]],
                 }
-                freddy = eliot_freddy_chat.web_answer(subject, organization_id, owned, body.question, office)
+                freddy = eliot_freddy_chat.web_answer(
+                    subject, organization_id, owned, body.question, office, company_name=company[1],
+                )
             except Exception:
                 freddy = None
             if freddy:

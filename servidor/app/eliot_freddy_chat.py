@@ -626,12 +626,23 @@ class Chat:
 
     def _propose_start(self, args, feeds, now):
         org, e = _find(self.notifier, args.get('empresa'))
-        if e is None or org not in feeds:
-            return {'error': 'No conozco esa empresa o no tiene portal conectado. Usa «empresas» para ver los nombres.'}
+        if e is None:
+            # Empresa sembrada en web sin resumen de portal todavía.
+            wanted = notifier_mod._plain(args.get('empresa') or '')
+            for o, name, _feed in notifier_mod.companies():
+                if notifier_mod._plain(name) == wanted or (wanted and wanted in notifier_mod._plain(name)):
+                    org, e = o, {'company': name, 'summary': {}}
+                    break
+            if e is None and getattr(self, 'web_org', None):
+                org, e = self.web_org, {'company': str(args.get('empresa') or 'Empresa'), 'summary': {}}
+        if e is None:
+            return {'error': 'No conozco esa empresa. Usa «empresas» para ver los nombres.'}
         tipo = args.get('tipo')
         company = e['company']
-        feed = feeds[org]
+        feed = feeds.get(org) if org else None
         if tipo == 'encargo_oficina':
+            if not org:
+                return {'error': 'No tengo el id de la empresa para crear el encargo.'}
             titulo = str(args.get('titulo') or '').strip()
             if not (20 <= len(titulo) <= 160):
                 return {'error': 'Para encargo_oficina hace falta un título claro (20-160 caracteres).'}
@@ -648,6 +659,8 @@ class Chat:
                     'instruccion': 'Copia el resumen y pregunta: «¿Lo hago? Responde sí o hazlo.». No está hecho todavía.'}
         if tipo == 'mejora_tienda':
             from app import eliot_store_improve as improve
+            if org not in (feeds or {}) or not feed:
+                return {'error': 'Esta empresa no tiene portal/tienda conectados para mejoras.'}
             if not improve.writes_enabled():
                 return {'error': 'Las escrituras de tienda están apagadas (ELIOT_COMPANY_DB_WRITES). Actívalas en Railway.'}
             if not (feed.get('actions') or {}):
@@ -684,9 +697,6 @@ class Chat:
         if not self.actions:
             return None
         feeds, _, _, _, _ = self._budget()
-        if not feeds:
-            return ('Jefe, no hay portal conectado para arrancar trabajo desde aquí. '
-                    'Revisa la empresa en Hosting / agentes.')
         # Empresa: la del contexto web, o la única visible, o la primera del feed.
         empresa = company_hint
         if not empresa:
@@ -696,7 +706,9 @@ class Chat:
             elif len(feeds) == 1:
                 org = next(iter(feeds))
                 empresa = next((e['company'] for o, e in known if o == org), None) or org
-            else:
+            elif getattr(self, 'web_org', None):
+                empresa = company_hint or next((n for o, n, _f in notifier_mod.companies() if o == self.web_org), None)
+            if not empresa:
                 return 'Jefe, dime de qué empresa quieres que arranque el trabajo.'
         now = self.now()
         plain = _plain_said(text)
@@ -709,7 +721,7 @@ class Chat:
                 feeds, now,
             )
         else:
-            out = self._propose_start({'empresa': empresa, 'tipo': 'mejora_tienda'}, feeds, now)
+            out = self._propose_start({'empresa': empresa, 'tipo': 'mejora_tienda'}, feeds, now) if feeds else {'error': 'sin feed'}
             if out.get('error'):
                 titulo = f'Poner en marcha mejoras y seguimiento · {empresa}'[:160]
                 out = self._propose_start(
@@ -797,35 +809,83 @@ class Chat:
 
 # ---------- La misma conversación desde la web de La Factoría («Director virtual») ----------
 class Scoped:
-    """Vista del notificador limitada a unas empresas: desde la web solo se ven las que el usuario posee."""
-    def __init__(self, notifier, orgs):
-        self._n, self._orgs, self.lock = notifier, set(orgs), notifier.lock
+    """Vista limitada a las empresas del propietario. Puede sembrar una entrada aunque el notifier aún no la haya visto."""
+    def __init__(self, notifier, orgs, seed=None):
+        self._n = notifier
+        self._orgs = {str(o) for o in orgs}
+        self._seed = {str(k): v for k, v in (seed or {}).items()}
+        self.lock = notifier.lock if notifier is not None else threading.Lock()
 
     @property
     def last(self):
-        return {k: v for k, v in self._n.last.items() if k in self._orgs}
+        # No tomar self.lock aquí: _known/_budget ya lo sostienen (Lock no es reentrante).
+        out = dict(self._seed)
+        if self._n is not None:
+            snapshot = dict(self._n.last)
+            for k, v in snapshot.items():
+                if str(k) in self._orgs:
+                    out[str(k)] = v
+        return {k: v for k, v in out.items() if k in self._orgs}
 
 
 _web, _web_lock = {}, threading.Lock()
 WEB_SESSIONS = 40
 
 
-def web_answer(subject, organization_id, owner_orgs, question, snapshot=None):
+def web_answer(subject, organization_id, owner_orgs, question, snapshot=None, company_name=None):
     """Respuesta de Freddy para el propietario en la web, o None si aquí no hay nada que consultar.
 
-    Solo para empresas que el usuario posee y que tienen portal conectado. Devuelve (texto, usó_datos_de_clientes).
+    Devuelve (texto, usó_datos_de_clientes). «hazlo»/«aplica» funciona aunque el notifier de Telegram
+    no tenga aún resumen de la empresa (si hace falta, siembra la entrada y arma sin LLM).
     """
-    notifier = notifier_mod._notifier
     org = str(organization_id)
     owned = {str(o) for o in owner_orgs}
-    if notifier is None or not enabled() or org not in owned:
+    if org not in owned:
         return None
-    notifier.refresh()
-    with notifier.lock:
-        entry = notifier.last.get(org)
-    if entry is None:
+    actions_on = os.getenv('ELIOT_FREDDY_ACTIONS') != 'off'
+    q = (question or '')[:1000]
+    # Confirmaciones (sí/hazlo) también cuentan: puede haber pending en la sesión web.
+    start = actions_on and (_wants_start(q) or _said_yes(q))
+    notifier = notifier_mod._notifier
+    # Consultas normales: hace falta IA + notifier en marcha. Arrancar/confirmar no depende de eso.
+    if not start:
+        if notifier is None or not enabled():
+            return None
+
+    entry = None
+    if notifier is not None:
+        try:
+            notifier.refresh()
+        except Exception:
+            pass
+        with notifier.lock:
+            entry = notifier.last.get(org) or notifier.last.get(organization_id)
+    if not start and entry is None:
         return None
-    company = entry['company']
+
+    company = None
+    if entry:
+        company = entry.get('company')
+    if not company and isinstance(snapshot, dict):
+        company = snapshot.get('empresa')
+    if not company:
+        company = company_name
+    if not company:
+        company = next((n for o, n, _f in notifier_mod.companies() if o == org), None)
+    if not company:
+        return (
+            'Jefe, no tengo el nombre de la empresa en este contexto. Vuelve a abrir Director virtual desde la oficina.',
+            False,
+        ) if start else None
+
+    seed = {
+        org: {
+            'company': company,
+            'panel': (entry or {}).get('panel'),
+            'at': time.time(),
+            'summary': (entry or {}).get('summary') if entry else {'agents': []},
+        }
+    }
     context = (
         f"Ahora hablas con el jefe en la web de La Factoría (Director virtual), dentro de la oficina de «{company}». "
         'Si no nombra otra empresa, es esta. Aquí sí puedes usar listas cortas con guiones, pero no tablas. '
@@ -838,12 +898,14 @@ def web_answer(subject, organization_id, owner_orgs, question, snapshot=None):
         if chat is None:
             if len(_web) >= WEB_SESSIONS:
                 _web.pop(next(iter(_web)))
-            # Misma capacidad de proponer/arrancar que Telegram (salvo ELIOT_FREDDY_ACTIONS=off).
-            chat = _web[key] = Chat(Scoped(notifier, owned), actions=os.getenv('ELIOT_FREDDY_ACTIONS') != 'off')
+            chat = _web[key] = Chat(Scoped(notifier, owned, seed=seed), actions=actions_on)
+        else:
+            # Refrescar semilla por si el notifier aún no conoce la empresa.
+            chat.notifier = Scoped(notifier, owned, seed=seed)
         chat.context = context
-        chat.actions = os.getenv('ELIOT_FREDDY_ACTIONS') != 'off'
-    q = question[:1000]
-    # 1) Confirmar acción ya propuesta. 2) Si pide aplicar/hazlo, armar sin LLM. 3) Conversar.
+        chat.actions = actions_on
+        chat.web_org = org
+    # 1) Confirmar. 2) Armar hazlo/aplica sin LLM. 3) Conversar (si hay IA).
     done = chat.confirm(q)
     if done is not None:
         return done, chat.private
@@ -852,4 +914,6 @@ def web_answer(subject, organization_id, owner_orgs, question, snapshot=None):
         if armed:
             chat.history += [(chat.now(), 'user', q), (chat.now(), 'assistant', armed)]
             return armed, chat.private
+    if not enabled():
+        return None
     return chat.ask(q), chat.private
