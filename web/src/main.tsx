@@ -15,5 +15,9 @@ const root = createRoot(document.getElementById("root")!);
 if (!domain || !clientId || !audience) {
   root.render(<main className="container"><h1>Configuración incompleta</h1><p>Faltan las variables públicas de Auth0.</p></main>);
 } else {
-  root.render(<React.StrictMode><Auth0Provider domain={domain} clientId={clientId} authorizationParams={{redirect_uri: window.location.origin, audience, scope:"openid profile email read:tasks create:tasks"}} cacheLocation="memory"><OwnSessionProvider><App /></OwnSessionProvider></Auth0Provider></React.StrictMode>);
+  // localstorage + refresh tokens: la sesión sobrevive a recargas y cierres de pestaña.
+  root.render(<React.StrictMode><Auth0Provider domain={domain} clientId={clientId}
+   authorizationParams={{redirect_uri: window.location.origin, audience, scope:"openid profile email offline_access read:tasks create:tasks"}}
+   cacheLocation="localstorage" useRefreshTokens={true} useRefreshTokensFallback={true}
+  ><OwnSessionProvider><App /></OwnSessionProvider></Auth0Provider></React.StrictMode>);
 }

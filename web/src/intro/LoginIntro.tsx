@@ -4,7 +4,7 @@ import {createFactory} from "../fabrica/factoryEngine";
 import type {Factory,FactoryPlot} from "../fabrica/factoryEngine";
 import {factoryPose} from "../fabrica/plots";
 import type {AuthResult} from "../auth";
-import {APP_NAME} from "../brand";
+import {rememberEmail,readRememberedEmail} from "../auth";
 import "./intro.css";
 
 /** Duración del vuelo (ms) y momento en que aparece el rótulo. */
@@ -30,7 +30,9 @@ export function LoginIntro({onLogin,onSignup,error,own,invited=false,still=false
  const stage=useRef<HTMLDivElement>(null),canvas=useRef<HTMLCanvasElement>(null),uid=useId();
  const [reduced]=useState(()=>still||(typeof window!=="undefined"&&!!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches));
  const frozen=freezeAt!==undefined;
- const [phase,setPhase]=useState<"fly"|"title"|"ready">(frozen?(freezeAt>=1?"ready":freezeAt*FLIGHT_MS>=TITLE_AT?"title":"fly"):reduced?"ready":"fly"),[city,setCity]=useState(true),[hint,setHint]=useState(""),skip=useRef(false);
+ const [phase,setPhase]=useState<"fly"|"title"|"ready">(frozen?(freezeAt>=1?"ready":freezeAt*FLIGHT_MS>=TITLE_AT?"title":"fly"):reduced?"ready":"fly"),[city,setCity]=useState(true),[hint,setHint]=useState(()=>readRememberedEmail()),[otherMail,setOtherMail]=useState(false),skip=useRef(false);
+ const remembered=readRememberedEmail();
+ const showQuick=!!remembered&&!otherMail&&!own;
  useEffect(()=>{
   if(!canvas.current||!stage.current)return;let f:Factory;
   try{f=createFactory({canvas:canvas.current,stage:stage.current,calm:reduced,onSelect:()=>{},onLost:()=>setCity(false)});}catch{setCity(false);if(!reduced){const t1=window.setTimeout(()=>setPhase("title"),TITLE_AT),t2=window.setTimeout(()=>setPhase("ready"),FLIGHT_MS);return()=>{window.clearTimeout(t1);window.clearTimeout(t2);};}return;}
@@ -50,7 +52,11 @@ export function LoginIntro({onLogin,onSignup,error,own,invited=false,still=false
  // eslint-disable-next-line react-hooks/exhaustive-deps
  },[reduced]);
  const done=phase==="ready";
- const submit=()=>onLogin(validLoginHint(hint)?hint.trim():undefined);
+ const submit=()=>{
+  const mail=validLoginHint(hint)?hint.trim():(showQuick?remembered:"");
+  if(mail)rememberEmail(mail);
+  onLogin(mail||undefined);
+ };
  // Acceso propio
  const [mode,setMode]=useState<"login"|"signup"|"reset">(own?.signup&&invited?"signup":"login"),[password,setPassword]=useState(""),[name,setName]=useState(""),[busy,setBusy]=useState(false);
  const [fail,setFail]=useState<{text:string;secure?:boolean}|null>(null),[sent,setSent]=useState(false);
@@ -60,6 +66,7 @@ export function LoginIntro({onLogin,onSignup,error,own,invited=false,still=false
   if(mode==="reset"){await own.reset(hint);setBusy(false);setSent(true);return;}
   const r=mode==="signup"&&own.signup?await own.signup({email:hint,password,name}):await own.login(hint,password);
   setPassword("");setBusy(false);                                  // la contraseña no se queda en la pantalla
+  if(r.ok)rememberEmail(hint);
   if(!r.ok)setFail({text:r.text,secure:r.secure});
  }
  const go=(m:"login"|"signup"|"reset")=>{setMode(m);setFail(null);setSent(false);setPassword("");};
@@ -75,7 +82,7 @@ export function LoginIntro({onLogin,onSignup,error,own,invited=false,still=false
     <h1 aria-label="Northlane360"><span aria-hidden="true">Northlane</span><b aria-hidden="true">360</b></h1>
     <Halo part="front"/>
    </div>
-   <p className="intro-tag">{APP_NAME} · tu centro de mando</p>
+   <p className="intro-tag">Tu centro de mando</p>
    {own?<form className="intro-card" aria-label={mode==="signup"?"Crear cuenta":mode==="reset"?"Recuperar contraseña":"Acceso"} onSubmit={e=>{e.preventDefault();void ownSubmit();}}>
     {invited&&<p className="intro-invite" role="status">👁 Tienes una <strong>invitación de solo consulta</strong>. {mode==="signup"?"Crea tu cuenta y se activará sola.":own.signup?"Entra con tu cuenta y se activará sola.":"Entra con tu cuenta y se activará sola. Ahora mismo no se pueden crear cuentas nuevas."}</p>}
     {own.signup&&invited&&mode!=="reset"&&<div className="intro-tabs" role="tablist" aria-label="Qué quieres hacer"><button type="button" role="tab" aria-selected={mode==="signup"} onClick={()=>go("signup")}>Crear cuenta</button><button type="button" role="tab" aria-selected={mode==="login"} onClick={()=>go("login")}>Ya tengo cuenta</button></div>}
@@ -91,15 +98,23 @@ export function LoginIntro({onLogin,onSignup,error,own,invited=false,still=false
     <button type="submit" className="intro-enter" disabled={!canSend}>{busy?"Un momento…":mode==="signup"?"Crear cuenta y entrar":mode==="reset"?"Enviar mensaje":invited?"Entrar y activar la invitación":"Entrar"} {!busy&&<span aria-hidden="true">→</span>}</button>
     {mode==="login"&&<button type="button" className="intro-link" onClick={()=>go("reset")}>¿Olvidaste la contraseña?</button>}
     {mode==="reset"&&<button type="button" className="intro-link" onClick={()=>go("login")}>Volver a entrar</button>}
-    <p className="intro-note">🔒 Tu contraseña viaja cifrada y no se guarda en este navegador.</p>
+    <p className="intro-note">🔒 Tu contraseña viaja cifrada y no se guarda en este navegador. La sesión sí se recuerda en este equipo.</p>
    </form>:
 <form className="intro-card" aria-label="Acceso" onSubmit={e=>{e.preventDefault();submit();}}>
     {invited&&<p className="intro-invite" role="status">👁 Tienes una <strong>invitación de solo consulta</strong>. {onSignup?"Entra con tu cuenta (o crea una) y se activará sola.":"Entra con tu cuenta y se activará sola. Ahora mismo no se pueden crear cuentas nuevas."}</p>}
     {error&&<p className="intro-error" role="alert">No se pudo iniciar sesión: {error}</p>}
-    <label htmlFor={uid+"u"}>Usuario (correo)</label>
-    <input id={uid+"u"} type="email" inputMode="email" autoComplete="username" autoCapitalize="none" spellCheck={false} placeholder="tu@correo.com" maxLength={120} value={hint} onChange={e=>setHint(e.target.value)}/>
-    <button type="submit" className="intro-enter">{invited?"Entrar y activar la invitación":"Continuar"} <span aria-hidden="true">→</span></button>
-    <p className="intro-note">🔒 La contraseña se escribe en el paso siguiente, en la página segura de acceso. Aquí nunca se guarda.</p>
+    {showQuick?<>
+     <p className="intro-note first">Última sesión en este equipo</p>
+     <p className="intro-ok" role="status">{remembered}</p>
+     <button type="submit" className="intro-enter">{invited?"Entrar y activar la invitación":"Entrar"} <span aria-hidden="true">→</span></button>
+     <button type="button" className="intro-link" onClick={()=>{setOtherMail(true);setHint("");}}>Usar otro correo</button>
+    </>:<>
+     <label htmlFor={uid+"u"}>Usuario (correo)</label>
+     <input id={uid+"u"} type="email" inputMode="email" autoComplete="username" autoCapitalize="none" spellCheck={false} placeholder="tu@correo.com" maxLength={120} value={hint} onChange={e=>setHint(e.target.value)}/>
+     <button type="submit" className="intro-enter">{invited?"Entrar y activar la invitación":"Continuar"} <span aria-hidden="true">→</span></button>
+     {remembered&&otherMail&&<button type="button" className="intro-link" onClick={()=>{setOtherMail(false);setHint(remembered);}}>Volver a {remembered}</button>}
+    </>}
+    <p className="intro-note">🔒 La contraseña va en el paso seguro siguiente. Aquí solo recordamos tu correo y la sesión en este navegador.</p>
     {onSignup&&<button type="button" className="intro-link" onClick={onSignup}>Crear una cuenta</button>}
    </form>}
   </div>

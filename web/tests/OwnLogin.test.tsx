@@ -6,7 +6,7 @@ import {LoginIntro} from "../src/intro/LoginIntro";
 import {AUTH_URL,OwnSessionProvider,loadOwnLogin,ownLogin,ownSignup,readSession,sessionFrom,useAuth0,validSession} from "../src/auth";
 const {page}=vi.hoisted(()=>({page:{isAuthenticated:false,isLoading:false,error:undefined,user:undefined,getAccessTokenSilently:vi.fn(async()=>"de-auth0"),logout:vi.fn(),loginWithRedirect:vi.fn()}}));
 vi.mock("@auth0/auth0-react",()=>({useAuth0:()=>page}));
-afterEach(()=>{cleanup();vi.unstubAllGlobals();window.sessionStorage.clear();});
+afterEach(()=>{cleanup();vi.unstubAllGlobals();window.sessionStorage.clear();window.localStorage.clear();});
 const reply=(raw:unknown,status=200)=>Promise.resolve(new Response(JSON.stringify(raw),{status}));
 const GOOD={access_token:"permiso.firmado",expires_in:3600,user:{name:"Ana Ruiz",email:"ana@ejemplo.es"}};
 
@@ -40,12 +40,12 @@ describe("sesión propia",()=>{
  it("con sesión propia las pantallas reciben ese permiso; sin ella, el de Auth0",async()=>{
   const none=renderHook(()=>useAuth0(),{wrapper:OwnSessionProvider});
   expect(none.result.current.isAuthenticated).toBe(false);expect(await none.result.current.getAccessTokenSilently()).toBe("de-auth0");
-  cleanup();window.sessionStorage.setItem("nl_sesion",JSON.stringify(sessionFrom(GOOD)));
+  cleanup();window.localStorage.setItem("nl_sesion",JSON.stringify(sessionFrom(GOOD)));
   const own=renderHook(()=>useAuth0(),{wrapper:OwnSessionProvider});
   expect(own.result.current.isAuthenticated).toBe(true);expect(own.result.current.user?.email).toBe("ana@ejemplo.es");expect(own.result.current.user?.given_name).toBe("Ana");
   expect(await own.result.current.getAccessTokenSilently({authorizationParams:{scope:"read:tasks"}})).toBe("permiso.firmado");
   const first=own.result.current.getAccessTokenSilently;own.rerender();expect(own.result.current.getAccessTokenSilently).toBe(first);   // estable: no relanza las cargas
-  cleanup();window.sessionStorage.setItem("nl_sesion",JSON.stringify({...sessionFrom(GOOD),exp:Date.now()-1}));
+  cleanup();window.localStorage.setItem("nl_sesion",JSON.stringify({...sessionFrom(GOOD),exp:Date.now()-1}));
   expect(renderHook(()=>useAuth0(),{wrapper:OwnSessionProvider}).result.current.isAuthenticated).toBe(false);                          // caducada: fuera
  });
 });

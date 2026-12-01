@@ -3,7 +3,7 @@ import React from "react";
 import {afterEach,describe,it,expect,vi} from "vitest";
 import {act,cleanup,render,screen,fireEvent} from "@testing-library/react";
 import {DEMO_CITY,FLIGHT_MS,TITLE_AT,LoginIntro,flightPose,validLoginHint} from "../src/intro/LoginIntro";
-afterEach(()=>{cleanup();vi.useRealTimers();});
+afterEach(()=>{cleanup();vi.useRealTimers();window.localStorage.clear();});
 
 describe("vuelo de entrada",()=>{
  it("baja desde muy arriba hasta el encuadre general, sin saltos",()=>{
@@ -29,14 +29,26 @@ describe("pantalla de entrada",()=>{
   render(<LoginIntro still onLogin={login} onSignup={signup}/>);
   expect(screen.getByRole("heading",{name:"Northlane360"})).toBeTruthy();
   expect(screen.queryByRole("button",{name:"Saltar intro"})).toBeNull();
-  expect(screen.getByText(/La contraseña se escribe en el paso siguiente/)).toBeTruthy();
+  expect(screen.getByText(/Tu centro de mando/)).toBeTruthy();
+  expect(screen.queryByText(/Administrador Panel/i)).toBeNull();
+  expect(screen.getByText(/La contraseña va en el paso seguro/)).toBeTruthy();
   expect(document.querySelector("input[type=password]")).toBeNull();          // aquí no se pide ni se guarda la contraseña
   fireEvent.click(screen.getByRole("button",{name:/Continuar/}));
   expect(login).toHaveBeenLastCalledWith(undefined);
   fireEvent.change(screen.getByLabelText("Usuario (correo)"),{target:{value:" jefe@ejemplo.com "}});
   fireEvent.submit(screen.getByRole("form",{name:"Acceso"}));
   expect(login).toHaveBeenLastCalledWith("jefe@ejemplo.com");
+  expect(window.localStorage.getItem("nl_ultimo_correo")).toBe("jefe@ejemplo.com");
   fireEvent.click(screen.getByRole("button",{name:"Crear una cuenta"}));expect(signup).toHaveBeenCalledTimes(1);
+ });
+ it("si hay correo recordado, entra en un toque sin volver a pedirlo",()=>{
+  window.localStorage.setItem("nl_ultimo_correo","jefe@ejemplo.com");
+  const login=vi.fn();
+  render(<LoginIntro still onLogin={login}/>);
+  expect(screen.getByText("jefe@ejemplo.com")).toBeTruthy();
+  expect(screen.queryByLabelText("Usuario (correo)")).toBeNull();
+  fireEvent.click(screen.getByRole("button",{name:/Entrar/}));
+  expect(login).toHaveBeenLastCalledWith("jefe@ejemplo.com");
  });
  it("con animación se puede saltar, y termina sola",()=>{
   vi.useFakeTimers();

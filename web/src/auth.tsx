@@ -4,7 +4,7 @@
  *  · página de Auth0: como hasta ahora, mientras el acceso propio no esté encendido en el servidor.
  * `useAuth0()` de este archivo tiene la misma forma que el de la librería, así que cada pantalla pide su permiso igual que siempre.
  *
- * El permiso del acceso propio se guarda solo en la pestaña (sessionStorage): se pierde al cerrarla y caduca cuando dice Auth0.
+ * El permiso del acceso propio se guarda en localStorage (persiste al cerrar el navegador) y caduca cuando dice Auth0.
  * La contraseña no se guarda nunca: se envía una vez y se olvida.
  */
 import {createContext,useCallback,useContext,useEffect,useMemo,useState} from "react";
@@ -14,6 +14,7 @@ import {API_ROOT} from "./holdingApi";
 
 export type OwnSession={token:string;exp:number;user:{name:string|null;email:string|null}};
 const KEY="nl_sesion";
+export const EMAIL_KEY="nl_ultimo_correo";
 export const AUTH_URL=API_ROOT+"/v1/auth";
 const text=(v:unknown,max:number):v is string=>typeof v==="string"&&v.length>0&&v.length<=max;
 export function validSession(v:unknown,now=Date.now()):v is OwnSession{
@@ -23,7 +24,23 @@ export function validSession(v:unknown,now=Date.now()):v is OwnSession{
 export function readSession(store:Pick<Storage,"getItem">,now=Date.now()):OwnSession|null{
  try{const raw=store.getItem(KEY);if(!raw)return null;const v:unknown=JSON.parse(raw);return validSession(v,now)?v:null;}catch{return null;}
 }
-function save(s:OwnSession|null){try{if(s)window.sessionStorage.setItem(KEY,JSON.stringify(s));else window.sessionStorage.removeItem(KEY);}catch{/* sin almacenamiento: la sesión dura lo que la página */}}
+function store():Storage|null{try{return window.localStorage;}catch{return null;}}
+function save(s:OwnSession|null){
+ const ls=store();if(!ls)return;
+ try{
+  if(s){ls.setItem(KEY,JSON.stringify(s));if(s.user.email)ls.setItem(EMAIL_KEY,s.user.email);}
+  else ls.removeItem(KEY);
+  // Limpiar restos de la versión que solo usaba sessionStorage.
+  try{window.sessionStorage.removeItem(KEY);}catch{/* */}
+ }catch{/* sin almacenamiento: la sesión dura lo que la página */}
+}
+export function readRememberedEmail():string{
+ try{const v=window.localStorage.getItem(EMAIL_KEY);return typeof v==="string"&&v.includes("@")&&v.length<=120?v:"";}catch{return "";}
+}
+export function rememberEmail(email:string){
+ const v=email.trim();if(!v.includes("@")||v.length>120)return;
+ try{window.localStorage.setItem(EMAIL_KEY,v);}catch{/* */}
+}
 /** Lo que devuelve el servidor al entrar, convertido en sesión (o null si no tiene la forma esperada). */
 export function sessionFrom(raw:unknown,now=Date.now()):OwnSession|null{
  const r=raw as Record<string,unknown>|null;if(!r||typeof r!=="object"||!text(r.access_token,12000)||typeof r.expires_in!=="number"||!(r.expires_in>0))return null;
@@ -34,7 +51,16 @@ export function sessionFrom(raw:unknown,now=Date.now()):OwnSession|null{
 type Ctx={session:OwnSession|null;setSession:(s:OwnSession|null)=>void};
 const OwnContext=createContext<Ctx|null>(null);
 export function OwnSessionProvider({children}:{children:ReactNode}){
- const [session,set]=useState<OwnSession|null>(()=>{try{return readSession(window.sessionStorage);}catch{return null;}});
+ const [session,set]=useState<OwnSession|null>(()=>{
+  try{
+   const ls=readSession(window.localStorage);
+   if(ls)return ls;
+   // Migrar sesión antigua de sessionStorage → localStorage.
+   const old=readSession(window.sessionStorage);
+   if(old){save(old);return old;}
+   return null;
+  }catch{return null;}
+ });
  const setSession=useCallback((s:OwnSession|null)=>{save(s);set(s);},[]);
  // Al caducar el permiso se cierra la sesión sola: mejor volver a entrar que ver fallos por todas partes.
  useEffect(()=>{if(!session)return;const ms=session.exp-Date.now()-15000;const t=window.setTimeout(()=>setSession(null),Math.max(0,Math.min(ms,2_147_000_000)));return()=>window.clearTimeout(t);},[session,setSession]);
