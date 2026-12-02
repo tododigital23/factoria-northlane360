@@ -678,7 +678,8 @@ export function OfficeScene(p:SceneProps){
    {hover==="owner-jobs"&&<div className="office-anchor" ref={ref("owner-jobs")}><span className="office-hint-tag"><strong>{p.ownerName} · tú</strong>Reclutando</span></div>}
    {hover==="freddy"&&<div className="office-anchor" ref={ref("freddy")}><span className="office-hint-tag">Freddy · director</span></div>}
    {placed.map(a=>{const big=p.selectedId===a.id,fresh=!!p.arrivals?.[a.id]&&Date.now()-p.arrivals[a.id]<ARRIVAL_SECONDS*1000;
-    if(big&&p.bubble)return <div key={a.id} className="office-anchor front" data-clamp="1" ref={ref(a.id)}>{p.bubble(a)}</div>;
+    // El diálogo completo va en .office-agent-overlay (CompanyOffice): aquí solo un pin, para que el WebGL no lo tape.
+    if(big)return <div key={a.id} className="office-anchor front" ref={ref(a.id)}><span className={"office-hint-tag"+(a.ghost?" ghost":"")+(a.needs.length?" needs":"")}><strong>{a.person?a.person+" · "+a.name:a.name}</strong>{a.ghost?"Por crear":a.needs.length?"✋ Te necesita":"Seleccionado"}</span></div>;
     if(hover===a.id)return <div key={a.id} className="office-anchor front" ref={ref(a.id)}><span className={"office-hint-tag"+(a.ghost?" ghost":"")}><strong>{a.person?a.person+" · "+a.name:a.name}</strong>{a.ghost?"Por crear":p.onBreak?"En descanso":a.status==="inactive"?"Esperando en la Oficina de Empleo":a.needs.length?"✋ Te necesita":STATUS_LABEL[a.status]}</span></div>;
     if(p.onBreak)return null;
     if(a.needs.length>0||fresh)return <div key={a.id} className="office-anchor" ref={ref(a.id)}><button type="button" className={"office-dot"+(a.needs.length?" needs":" arrived")} aria-label={a.needs.length?`${a.name} te necesita en ${a.needs.length}`:`${a.name} recibe un trabajo nuevo`} onClick={()=>p.onSelect(a.id)}>{a.needs.length||""}</button></div>;
