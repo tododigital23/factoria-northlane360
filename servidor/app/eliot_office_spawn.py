@@ -61,6 +61,36 @@ def pick_idle_worker(organization_id: str | UUID) -> tuple[str, str] | None:
         return None
 
 
+def find_worker_by_name(organization_id: str | UUID, name: str) -> tuple[str, str, str] | None:
+    """(worker_id, department_id, display_name) por nombre parcial; None si no hay coincidencia única."""
+    needle = (name or "").strip().lower()
+    if len(needle) < 2:
+        return None
+    conn = _admin()
+    if not conn:
+        return None
+    try:
+        with conn:
+            rows = conn.execute(
+                """SELECT id::text, department_id::text, display_name, operating_state
+                   FROM eliot.ai_workers
+                   WHERE organization_id=%s AND operating_state<>'inactive'
+                   ORDER BY display_name ASC
+                   LIMIT 40""",
+                (str(organization_id),),
+            ).fetchall()
+        hits = [r for r in rows if needle in (r[2] or "").lower()]
+        if len(hits) == 1:
+            return hits[0][0], hits[0][1], hits[0][2]
+        exact = [r for r in hits if (r[2] or "").lower() == needle]
+        if len(exact) == 1:
+            return exact[0][0], exact[0][1], exact[0][2]
+        return None
+    except Exception as exc:
+        print("office_spawn: find_worker FALLÓ:", type(exc).__name__, flush=True)
+        return None
+
+
 def create_pending_task(organization_id: str | UUID, department_id: str, worker_id: str, title: str,
                         request_key: UUID | None = None) -> str | None:
     title = (title or "").strip()[:180]
@@ -194,14 +224,38 @@ def close_applied_pending_reviews(organization_id: str | UUID, limit: int = 20) 
         return 0
 
 
-def spawn_and_start(organization_id: str | UUID, title: str, detail: str = "") -> dict:
-    """Crea tarea asignada + arranca borrador automático. Nunca lanza al caller."""
-    out = {"task_id": None, "execution_started": False, "reason": None, "run_status": None}
-    picked = pick_idle_worker(organization_id)
-    if not picked:
-        out["reason"] = "no_worker"
-        return out
+def spawn_and_start(organization_id: str | UUID, title: str, detail: str = "",
+                    worker_id: str | None = None) -> dict:
+    """Crea tarea asignada + arranca borrador automático. Nunca lanza al caller.
+
+    Si worker_id viene informado, se usa ese trabajador; si no, el idle disponible.
+    """
+    out = {"task_id": None, "execution_started": False, "reason": None, "run_status": None, "worker_id": None}
+    if worker_id:
+        conn = _admin()
+        picked = None
+        if conn:
+            try:
+                with conn:
+                    row = conn.execute(
+                        """SELECT id::text, department_id::text FROM eliot.ai_workers
+                           WHERE organization_id=%s AND id=%s AND operating_state<>'inactive' LIMIT 1""",
+                        (str(organization_id), str(worker_id)),
+                    ).fetchone()
+                if row:
+                    picked = (row[0], row[1])
+            except Exception as exc:
+                print("office_spawn: worker lookup FALLÓ:", type(exc).__name__, flush=True)
+        if not picked:
+            out["reason"] = "worker_not_found"
+            return out
+    else:
+        picked = pick_idle_worker(organization_id)
+        if not picked:
+            out["reason"] = "no_worker"
+            return out
     worker_id, dept_id = picked
+    out["worker_id"] = worker_id
     full_title = _full_title(title, detail)
     task_id = create_pending_task(organization_id, dept_id, worker_id, full_title)
     if not task_id:

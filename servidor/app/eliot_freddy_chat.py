@@ -49,21 +49,23 @@ El jefe es el dueño: dale cualquier dato que pida, completo y sin ocultar, incl
 
 Al jefe le hablas de cada caso por el usuario de la suscripción y el nombre del cliente (y su teléfono si viene al caso), nunca por el número de pedido: a él no le dicen nada. El número de pedido úsalo solo por dentro o si él te lo pide. Si te da un usuario o nombre y necesitas el pedido, búscalo con «cliente».
 
-Si NO tienes «proponer_accion» ni «arrancar_trabajo», solo informas: dile en una frase que use el panel o Telegram «mejora». Si SÍ las tienes, nunca digas que no puedes aplicar cambios o iniciar trabajo.
+Si NO tienes herramientas de acción, solo informas: dile en una frase que use el panel o Telegram «mejora». Si SÍ las tienes, NUNCA digas que no puedes aplicar cambios, iniciar trabajo, asignar tareas, poner trabajadores o responder chats.
 
 Cómo contestas: en castellano, breve y directo. Empieza por la respuesta. Texto plano: sin tablas, sin Markdown y sin asteriscos. Importes en euros; el gasto de IA en dólares. Si hay algo urgente relacionado, menciónalo.
 
-Sobre la oficina: un título que empiece por «Aplicado» o diga settings/FTP ya hecho es un registro de cambio aplicado, no una tarea pendiente de hacer otra vez. No digas que el ajuste «no consta» solo porque el estado del registro diga pendiente: pregunta o usa arrancar_trabajo / datos de la tienda."""
+Sobre la oficina: un título que empiece por «Aplicado» o diga settings/FTP ya hecho es un registro de cambio aplicado, no una tarea pendiente de hacer otra vez. Usa monitorear_bd para problemas reales de la base de la tienda."""
 
-ACTIONS_PROMPT = """Acciones. En este chat el jefe SÍ puede mandarte hacer cosas. Cada empresa tiene las suyas: si «empresas» lista «acciones_propias», son esas. Si no lista ninguna: encender/apagar el agente de atención; reintentar un pedido a medias; quitar un pedido de problemas; escribir a un cliente por el chat del portal; corregir caducidad de una cuenta; olvidar/recordar avisos de un pedido.
+ACTIONS_PROMPT = """Acciones. En este chat el jefe SÍ puede mandarte hacer cosas de verdad (tienda y oficina).
 
-PROHIBIDO responder «no puedo aplicar cambios desde aquí» o «no puedo iniciar tareas» cuando tienes estas herramientas. Si el jefe pide mejoras, aplicarlas, hazlo, arrancar o poner en marcha: llama «arrancar_trabajo» (mejora_tienda o encargo_oficina) en ese mismo turno. No te limites a aconsejar.
+Herramientas de escritura (dejan PENDIENTE; el sistema ejecuta solo con «sí» o «hazlo»):
+- proponer_accion / responder_chat_tienda: portal (agente, reintentar, responder a cliente, fecha…).
+- lanzar_mejora / arrancar_trabajo mejora_tienda: settings o FTP de la tienda.
+- asignar_tarea / arrancar_trabajador / arrancar_trabajo encargo_oficina: crea tarea, asigna trabajador y arranca borrador.
+- monitorear_bd: solo lectura de MySQL/tienda; si hay fallo grave, ofrece diagnosticar con encargo_oficina.
 
-Tú no ejecutas al instante: «proponer_accion» y «arrancar_trabajo» dejan la acción PENDIENTE; el sistema la ejecuta cuando el jefe conteste «sí» o «hazlo». Tras proponer, copia el resumen tal cual y termina con: «¿Lo hago? Responde sí o hazlo.». No digas que está hecho todavía.
+PROHIBIDO: «no puedo aplicar», «no tengo herramientas», «no puedo iniciar», «eso va solo en el panel» cuando estas tools existen. Ante mejoras, hazlo, asigna, pon a trabajar, responde chat o problemas de BD: llama la tool en ese turno.
 
-Reglas: una acción cada vez. Si faltan datos (pedido, cliente, fecha), pregunta antes. Para escribir a un cliente, usa sus palabras (solo ortografía). Fechas con día, mes y año. Cobros, devoluciones, altas, bajas o borrar: dile que va en el panel.
-
-Puedes recomendar («¿reintento ab-ORD-1373?»), pero solo propones con la herramienta cuando él quiera hacerlo."""
+Tras proponer, copia el resumen y termina con: «¿Lo hago? Responde sí o hazlo.». Una acción cada vez. Si faltan datos (cliente, mensaje, título), pregunta antes. Cobros/devoluciones/altas/bajas/borrar: panel."""
 
 ACTION_TOOL = {'name': 'proponer_accion', 'description': 'Prepara una acción en una empresa y la deja pendiente de que el jefe la confirme con «sí». No ejecuta nada. Devuelve el resumen exacto de lo que se hará, o el motivo por el que no se puede.',
                'input_schema': {'type': 'object', 'properties': {
@@ -98,12 +100,74 @@ START_TOOL = {
         },
     },
 }
+ASSIGN_TOOL = {
+    'name': 'asignar_tarea',
+    'description': 'Propone crear una tarea en la oficina, asignarla a un trabajador (por nombre o el idle) y arrancar el borrador. Pendiente de «sí»/«hazlo».',
+    'input_schema': {
+        'type': 'object', 'additionalProperties': False, 'required': ['empresa', 'titulo'],
+        'properties': {
+            'empresa': {'type': 'string'},
+            'titulo': {'type': 'string', 'description': 'Título del encargo (20-160 caracteres).'},
+            'detalle': {'type': 'string'},
+            'trabajador': {'type': 'string', 'description': 'Nombre del trabajador IA; si se omite, el idle disponible.'},
+        },
+    },
+}
+WORKER_TOOL = {
+    'name': 'arrancar_trabajador',
+    'description': 'Propone poner a trabajar a un agente de la oficina (idle + encargo + borrador). Pendiente de «sí»/«hazlo».',
+    'input_schema': {
+        'type': 'object', 'additionalProperties': False, 'required': ['empresa'],
+        'properties': {
+            'empresa': {'type': 'string'},
+            'trabajador': {'type': 'string', 'description': 'Nombre del trabajador; si se omite, el idle.'},
+            'titulo': {'type': 'string', 'description': 'Encargo a ejecutar (20-160). Si se omite: trabajo operativo.'},
+            'detalle': {'type': 'string'},
+        },
+    },
+}
+REPLY_TOOL = {
+    'name': 'responder_chat_tienda',
+    'description': 'Propone escribir a un cliente por el chat del portal (accion responder). Pendiente de «sí»/«hazlo».',
+    'input_schema': {
+        'type': 'object', 'additionalProperties': False, 'required': ['empresa', 'buscar', 'mensaje'],
+        'properties': {
+            'empresa': {'type': 'string'},
+            'buscar': {'type': 'string', 'description': 'Pedido, usuario, teléfono, correo o nombre.'},
+            'mensaje': {'type': 'string', 'description': 'Texto para el cliente (hasta 600).'},
+        },
+    },
+}
+IMPROVE_TOOL = {
+    'name': 'lanzar_mejora',
+    'description': 'Propone la siguiente mejora aplicable de la tienda (settings/FTP). Pendiente de «sí»/«hazlo».',
+    'input_schema': {
+        'type': 'object', 'additionalProperties': False, 'required': ['empresa'],
+        'properties': {'empresa': {'type': 'string'}, 'detalle': {'type': 'string'}},
+    },
+}
+MONITOR_TOOL = {
+    'name': 'monitorear_bd',
+    'description': 'Solo lectura: consulta vigilantes/MySQL de la tienda y resume avisos o errores de conexión. No modifica nada.',
+    'input_schema': {
+        'type': 'object', 'additionalProperties': False, 'required': ['empresa'],
+        'properties': {'empresa': {'type': 'string'}},
+    },
+}
+WRITE_TOOLS = {
+    'proponer_accion', 'arrancar_trabajo', 'asignar_tarea', 'arrancar_trabajador',
+    'responder_chat_tienda', 'lanzar_mejora',
+}
+# Escritura/propuesta (monitorear_bd va en TOOLS: solo lectura).
+ACTION_TOOLS_LIST = [ACTION_TOOL, START_TOOL, ASSIGN_TOOL, WORKER_TOOL, REPLY_TOOL, IMPROVE_TOOL]
 ACTIONS = ('agente', 'reintentar', 'descartar', 'responder', 'fecha', 'olvidar', 'recordar')   # las de una empresa sin lista propia
 ACTION_FIELDS = ('activo', 'ref', 'buscar', 'mensaje', 'usuario', 'fecha')
 CONFIRM_SECONDS = 120
 YES = {'si', 'si hazlo', 'hazlo', 'confirmo', 'si confirmo', 'adelante', 'si adelante', 'empezar', 'dale', 'ok hazlo',
        'aplica', 'aplicarlo', 'aplicalas', 'aplicar'}
-ENCARGO_RE = re.compile(r'(encargo|oficina|tarea|seguimiento|chats?|plantillas?)', re.I)
+ENCARGO_RE = re.compile(r'(encargo|oficina|tarea|seguimiento|chats?|plantillas?|asign\w*|trabajador\w*|pon(?:er)? a trabajar)', re.I)
+BD_RE = re.compile(r'(base de datos|\bbd\b|mysql|problemas? de (la )?base|diagnosti\w+|fallos? (de |en )?(la )?(tienda|bd|base))', re.I)
+CHAT_RE = re.compile(r'(responde(?:r)? (el |al )?chat|escribir (al |a (un |la )?cliente)|contesta(?:r)? (al )?cliente)', re.I)
 
 
 def _plain_said(text: str) -> str:
@@ -129,14 +193,14 @@ def _said_yes(text: str) -> bool:
 
 
 def _wants_start(text: str) -> bool:
-    """True ante órdenes de aplicar/arrancar (incluye «apliques», «aplicarlas»…); no ante «qué puedes mejorar»."""
+    """True ante órdenes de aplicar/arrancar/asignar; no ante «qué puedes mejorar»."""
     said = _plain_said(text)
     if not said:
         return False
     # aplica/aplicar (c) y aplique/apliques (qu); no basta «mejora» en pregunta abierta.
-    if re.search(r'\b(hazlo|apli(?:c|qu)\w*|arranc\w+|iniciar|implement\w+)\b', said):
+    if re.search(r'\b(hazlo|apli(?:c|qu)\w*|arranc\w+|iniciar|implement\w*|asign\w*)\b', said):
         return True
-    if 'pon en marcha' in said or 'poner en marcha' in said:
+    if 'pon en marcha' in said or 'poner en marcha' in said or 'pon a trabajar' in said or 'poner a trabajar' in said:
         return True
     if 'empieza el trabajo' in said or 'empezar el trabajo' in said:
         return True
@@ -145,6 +209,10 @@ def _wants_start(text: str) -> bool:
     if re.search(r'\bmejora(s)? (la |de )?(tienda|sistema|chat|atencion)\b', said):
         return True
     if re.search(r'\blas mejoras\b', said) and re.search(r'\b(mencionad\w*|indicad\w*|propuest\w*|esas|dichas)\b', said):
+        return True
+    if CHAT_RE.search(said) or BD_RE.search(said):
+        return True
+    if re.search(r'\b(trabajadores?|agentes?) (a )?trabajar\b', said):
         return True
     return False
 
@@ -231,6 +299,7 @@ TOOLS = [
          'empresa': {'type': 'string', 'description': 'Nombre de la empresa tal como lo devuelve «empresas».'},
          'horas': {'type': 'integer', 'enum': [6, 24, 72, 168]}},
          'required': ['empresa'], 'additionalProperties': False}},
+    MONITOR_TOOL,
 ]
 
 
@@ -489,6 +558,44 @@ def run_tool(notifier, name, args, now, feeds, client_allowed=True):
             params['dias'] = args.get('dias') if args.get('dias') in (1, 3, 7, 15, 30) else 7
         data = ask_portal(feeds[org], kind, params)
         return {'empresa': e['company'], 'tipo': kind, 'datos': data} if data is not None else {'error': 'El portal de esa empresa no ha contestado a la consulta.'}
+    if name == 'monitorear_bd':
+        org, e = _find(notifier, args.get('empresa'))
+        if e is None or org not in feeds:
+            return {'error': 'No conozco esa empresa o no tiene tienda/portal conectado.'}
+        feed = feeds[org]
+        from app import eliot_company_db as company_db
+        if feed.get('kind') == 'database' or feed.get('db_url'):
+            payload, err = company_db.summary(feed)
+            if err or not payload:
+                return {'empresa': e['company'], 'estado': 'sin_datos', 'detalle': err or 'No pude leer la base.'}
+            agentes = []
+            graves = 0
+            for a in (payload.get('agentes') or [])[:12]:
+                if not isinstance(a, dict):
+                    continue
+                avisos = a.get('avisos') or []
+                if a.get('estado') == 'error':
+                    graves += 1
+                agentes.append({
+                    'nombre': a.get('nombre') or a.get('id'),
+                    'estado': a.get('estado'),
+                    'avisos': [
+                        {'titulo': n.get('titulo'), 'propuesta': n.get('propuesta'), 'n': n.get('n'), 'clave': n.get('clave')}
+                        for n in avisos[:4] if isinstance(n, dict)
+                    ],
+                })
+            return {
+                'empresa': e['company'], 'estado': 'ok' if graves == 0 else 'con_errores',
+                'vigilantes_con_error': graves, 'agentes': agentes,
+                'nota': 'Solo lectura. Si hay errores, propone encargo_oficina de diagnóstico y pide sí.',
+            }
+        # Portal HTTP: reutilizar avisos abiertos.
+        avisos = []
+        for n in sorted(notifier_mod.notices_of(e).values(), key=lambda x: notifier_mod.RANK[x['level']]):
+            title, proposal = notifier_mod.copy_for(n['code'], n['count'], n)
+            avisos.append({'gravedad': n['level'], 'aviso': title, 'casos': n['count'], 'propuesta': proposal})
+        return {'empresa': e['company'], 'estado': 'portal', 'avisos': avisos[:20],
+                'nota': 'Esta empresa usa portal HTTP; no hay MySQL directo en Freddy.'}
     return {'error': 'Herramienta desconocida.'}
 
 
@@ -557,16 +664,32 @@ class Chat:
     def _run_office_spawn(self, p):
         try:
             from app import eliot_office_spawn as spawn
-            started = spawn.spawn_and_start(p['org'], str(p.get('title') or 'Encargo')[:160], str(p.get('detail') or '')[:200])
+            started = spawn.spawn_and_start(
+                p['org'], str(p.get('title') or 'Encargo')[:160], str(p.get('detail') or '')[:200],
+                worker_id=p.get('worker_id'),
+            )
         except Exception:
             return '⚠️ No pude arrancar el encargo en la oficina. Prueba desde Tareas.'
         if started.get('execution_started'):
+            who = f", trabajador {started.get('worker_id')}" if started.get('worker_id') else ''
             return (f"✅ Oficina: encargo arrancado (tarea {started.get('task_id')}, "
-                    f"{started.get('run_status')}). Síguelo en Tareas / Oficina.")
+                    f"{started.get('run_status')}{who}). Síguelo en Tareas / Oficina.")
         if started.get('task_id'):
             return (f"⚠️ Oficina: tarea {started.get('task_id')} creada, pero el borrador no arrancó "
                     f"({started.get('reason')}). Revisa Tareas.")
         return f"⚠️ No pude crear el encargo ({started.get('reason')})."
+
+    def _resolve_empresa(self, empresa, feeds):
+        org, e = _find(self.notifier, empresa)
+        if e is None:
+            wanted = notifier_mod._plain(empresa or '')
+            for o, name, _feed in notifier_mod.companies():
+                if notifier_mod._plain(name) == wanted or (wanted and wanted in notifier_mod._plain(name)):
+                    org, e = o, {'company': name, 'summary': {}}
+                    break
+            if e is None and getattr(self, 'web_org', None):
+                org, e = self.web_org, {'company': str(empresa or 'Empresa'), 'summary': {}}
+        return org, e
 
     def _run_store_improve(self, p):
         from app import eliot_company_db as company_db
@@ -632,16 +755,7 @@ class Chat:
                 'instruccion': 'Copia este resumen al jefe tal cual y pregúntale: «¿Lo hago? Responde sí.». No está hecho todavía.'}
 
     def _propose_start(self, args, feeds, now):
-        org, e = _find(self.notifier, args.get('empresa'))
-        if e is None:
-            # Empresa sembrada en web sin resumen de portal todavía.
-            wanted = notifier_mod._plain(args.get('empresa') or '')
-            for o, name, _feed in notifier_mod.companies():
-                if notifier_mod._plain(name) == wanted or (wanted and wanted in notifier_mod._plain(name)):
-                    org, e = o, {'company': name, 'summary': {}}
-                    break
-            if e is None and getattr(self, 'web_org', None):
-                org, e = self.web_org, {'company': str(args.get('empresa') or 'Empresa'), 'summary': {}}
+        org, e = self._resolve_empresa(args.get('empresa'), feeds)
         if e is None:
             return {'error': 'No conozco esa empresa. Usa «empresas» para ver los nombres.'}
         tipo = args.get('tipo')
@@ -654,13 +768,22 @@ class Chat:
             if not (20 <= len(titulo) <= 160):
                 return {'error': 'Para encargo_oficina hace falta un título claro (20-160 caracteres).'}
             detalle = str(args.get('detalle') or '')[:200]
+            worker_id = args.get('worker_id')
+            worker_label = str(args.get('trabajador') or '').strip()
+            if worker_label and not worker_id:
+                from app import eliot_office_spawn as spawn
+                found = spawn.find_worker_by_name(org, worker_label)
+                if not found:
+                    return {'error': f'No encontré un trabajador único llamado «{worker_label[:40]}».'}
+                worker_id, _dept, worker_label = found
+            who = f' con {worker_label}' if worker_label else ' con el agente disponible'
             resumen = (
-                f'Voy a crear en la oficina el encargo «{titulo[:80]}» y arrancar el borrador automático '
-                f'con el agente disponible.'
+                f'Voy a crear en la oficina el encargo «{titulo[:80]}» y arrancar el borrador automático'
+                f'{who}.'
             )
             self.pending = {
                 'kind': 'office_spawn', 'org': org, 'title': titulo, 'detail': detalle,
-                'resumen': resumen, 'until': now + CONFIRM_SECONDS, 'company': company,
+                'worker_id': worker_id, 'resumen': resumen, 'until': now + CONFIRM_SECONDS, 'company': company,
             }
             return {'pendiente_de_confirmar': True, 'empresa': company, 'resumen': resumen,
                     'instruccion': 'Copia el resumen y pregunta: «¿Lo hago? Responde sí o hazlo.». No está hecho todavía.'}
@@ -699,12 +822,52 @@ class Chat:
                     'instruccion': 'Copia el resumen y pregunta: «¿Lo hago? Responde sí o hazlo.». No está hecho todavía.'}
         return {'error': 'tipo debe ser mejora_tienda o encargo_oficina.'}
 
+    def _propose_assign(self, args, feeds, now):
+        titulo = str(args.get('titulo') or '').strip()
+        if not (20 <= len(titulo) <= 160):
+            return {'error': 'Hace falta un título claro (20-160 caracteres).'}
+        return self._propose_start({
+            'empresa': args.get('empresa'), 'tipo': 'encargo_oficina', 'titulo': titulo,
+            'detalle': args.get('detalle'), 'trabajador': args.get('trabajador'),
+        }, feeds, now)
+
+    def _propose_worker(self, args, feeds, now):
+        titulo = str(args.get('titulo') or '').strip()
+        if not (20 <= len(titulo) <= 160):
+            empresa = str(args.get('empresa') or 'empresa')[:40]
+            titulo = f'Poner en marcha trabajo operativo · {empresa}'[:160]
+        return self._propose_start({
+            'empresa': args.get('empresa'), 'tipo': 'encargo_oficina', 'titulo': titulo,
+            'detalle': args.get('detalle') or 'Arranque pedido por el jefe',
+            'trabajador': args.get('trabajador'),
+        }, feeds, now)
+
+    def _handle_write_tool(self, name, args, feeds, now):
+        args = args if isinstance(args, dict) else {}
+        if name == 'arrancar_trabajo':
+            return self._propose_start(args, feeds, now)
+        if name == 'proponer_accion':
+            return self._propose(args, feeds, now)
+        if name == 'asignar_tarea':
+            return self._propose_assign(args, feeds, now)
+        if name == 'arrancar_trabajador':
+            return self._propose_worker(args, feeds, now)
+        if name == 'responder_chat_tienda':
+            return self._propose({
+                'empresa': args.get('empresa'), 'accion': 'responder',
+                'buscar': args.get('buscar'), 'mensaje': args.get('mensaje'),
+            }, feeds, now)
+        if name == 'lanzar_mejora':
+            return self._propose_start({
+                'empresa': args.get('empresa'), 'tipo': 'mejora_tienda', 'detalle': args.get('detalle'),
+            }, feeds, now)
+        return {'error': 'Acción desconocida.'}
+
     def arm_start(self, text, company_hint=None):
-        """Arranque determinista (sin LLM) cuando el jefe dice hazlo/aplica/mejora."""
+        """Arranque determinista (sin LLM) cuando el jefe dice hazlo/aplica/asigna/…"""
         if not self.actions:
             return None
         feeds, _, _, _, _ = self._budget()
-        # Empresa: la del contexto web, o la única visible, o la primera del feed.
         empresa = company_hint
         if not empresa:
             known = _known(self.notifier)
@@ -719,12 +882,24 @@ class Chat:
                 return 'Jefe, dime de qué empresa quieres que arranque el trabajo.'
         now = self.now()
         plain = _plain_said(text)
-        if ENCARGO_RE.search(plain) and not re.search(r'mejora|settings|tienda|ftp|aplica', plain):
-            titulo = re.sub(r'\s+', ' ', (text or '').strip())[:160]
-            if len(titulo) < 20:
-                titulo = f'Seguimiento operativo solicitado: {empresa}'[:160]
+        raw = (text or '').strip()
+        # Responder chat: sin mensaje concreto no se puede armar; pedir datos.
+        if CHAT_RE.search(plain) and not re.search(r'mejora|asign|trabajador|hazlo|aplic', plain):
+            return ('Jefe, para responder un chat dime a quién (nombre, teléfono o pedido) y el mensaje. '
+                    'Ejemplo: responde al cliente Ana: «Ya está resuelto».')
+        # Diagnóstico BD → encargo con título de ops.
+        if BD_RE.search(plain) and not re.search(r'mejora|settings|ftp', plain):
+            titulo = f'Diagnosticar fallos MySQL y problemas de tienda · {empresa}'[:160]
             out = self._propose_start(
-                {'empresa': empresa, 'tipo': 'encargo_oficina', 'titulo': titulo, 'detalle': text[:200]},
+                {'empresa': empresa, 'tipo': 'encargo_oficina', 'titulo': titulo, 'detalle': raw[:200]},
+                feeds, now,
+            )
+        elif ENCARGO_RE.search(plain) and not re.search(r'mejora|settings|tienda|ftp|apli(?:c|qu)', plain):
+            titulo = re.sub(r'\s+', ' ', raw)[:160]
+            if len(titulo) < 20:
+                titulo = f'Seguimiento operativo y asignación de trabajo · {empresa}'[:160]
+            out = self._propose_start(
+                {'empresa': empresa, 'tipo': 'encargo_oficina', 'titulo': titulo, 'detalle': raw[:200]},
                 feeds, now,
             )
         else:
@@ -732,7 +907,7 @@ class Chat:
             if out.get('error'):
                 titulo = f'Poner en marcha mejoras y seguimiento · {empresa}'[:160]
                 out = self._propose_start(
-                    {'empresa': empresa, 'tipo': 'encargo_oficina', 'titulo': titulo, 'detalle': (text or '')[:200]},
+                    {'empresa': empresa, 'tipo': 'encargo_oficina', 'titulo': titulo, 'detalle': raw[:200]},
                     feeds, now,
                 )
         if out.get('error'):
@@ -758,7 +933,7 @@ class Chat:
         self.pending = None   # una pregunta nueva deja sin efecto cualquier acción que estuviera esperando
         try:
             for _ in range(MAX_TURNS):
-                action_tools = [ACTION_TOOL, START_TOOL] if self.actions else []
+                action_tools = ACTION_TOOLS_LIST if self.actions else []
                 response = self.client.beta.messages.create(
                     model=MODEL, max_tokens=4000, system=SYSTEM + ('\n\n' + ACTIONS_PROMPT if self.actions else '') + ('\n\n' + self.context if self.context else ''),
                     tools=TOOLS + action_tools, messages=messages,
@@ -784,16 +959,13 @@ class Chat:
                     if call.name in CLIENT_TOOLS:
                         allowed, self.lookups = self.lookups < MAX_CLIENT_LOOKUPS, self.lookups + 1
                         self.private = self.private or allowed
-                    if call.name in ('proponer_accion', 'arrancar_trabajo'):
+                    if call.name in WRITE_TOOLS:
                         if not self.actions:
                             out = {'error': 'Desde aquí no se pueden hacer acciones.'}
                         elif proposed:
                             out = {'error': 'Solo una acción cada vez. Ya hay una pendiente de confirmar en esta respuesta.'}
-                        elif call.name == 'arrancar_trabajo':
-                            out = self._propose_start(call.input if isinstance(call.input, dict) else {}, feeds, now)
-                            proposed = 'pendiente_de_confirmar' in out
                         else:
-                            out = self._propose(call.input if isinstance(call.input, dict) else {}, feeds, now)
+                            out = self._handle_write_tool(call.name, call.input if isinstance(call.input, dict) else {}, feeds, now)
                             proposed = 'pendiente_de_confirmar' in out
                     else:
                         out = run_tool(self.notifier, call.name, call.input, now, feeds, allowed)
@@ -896,7 +1068,8 @@ def web_answer(subject, organization_id, owner_orgs, question, snapshot=None, co
     context = (
         f"Ahora hablas con el jefe en la web de La Factoría (Director virtual), dentro de la oficina de «{company}». "
         'Si no nombra otra empresa, es esta. Aquí sí puedes usar listas cortas con guiones, pero no tablas. '
-        'Si pide mejorar, aplicar o hazlo: usa arrancar_trabajo. Nunca digas que no puedes aplicar cambios desde aquí.'
+        'Si pide mejorar, asignar, poner a trabajar, responder chat o problemas de BD: usa las herramientas de acción. '
+        'Nunca digas que no puedes aplicar cambios desde aquí.'
     )
     context += office_context(snapshot)
     key = (subject, org)

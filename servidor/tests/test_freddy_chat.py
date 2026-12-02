@@ -214,8 +214,9 @@ def test_en_la_web_contesta_el_mismo_freddy_solo_al_propietario_y_solo_de_sus_em
         assert [e['empresa'] for e in vistas] == ['Nova Demo Portal']          # la empresa ajena no existe para él
         tools = [t['name'] for t in c.peticiones[0]['tools']]
         assert 'proponer_accion' in tools and 'arrancar_trabajo' in tools
+        assert 'asignar_tarea' in tools and 'arrancar_trabajador' in tools
+        assert 'lanzar_mejora' in tools and 'responder_chat_tienda' in tools and 'monitorear_bd' in tools
         assert 'oficina de «Nova Demo Portal»' in c.peticiones[0]['system'] and 'Tareas: 3 pendientes' in c.peticiones[0]['system']
-        assert 'arrancar_trabajo' in c.peticiones[0]['system']
         assert fc.web_answer('auth0|jefe', ORG, [ORG], '¿de quién es ab-ORD-1?') == ('Es Ana.', True)   # con datos de clientes: se marca
     assert len(fc._web) == 1
 
@@ -237,7 +238,7 @@ def test_propone_y_no_ejecuta_hasta_el_si():
     with patch.object(fc, 'report_spend', return_value=False), patch.object(fc, 'act_on_portal', return_value=PREVIA) as portal:
         ch.ask('dile a la clienta de ab-ORD-1310 que ya está resuelto')
         assert portal.call_count == 1 and portal.call_args[0][1]['modo'] == 'previa'            # solo la vista previa
-        assert ch.pending and 'proponer_accion' in [t['name'] for t in c.peticiones[0]['tools']] and 'PROHIBIDO responder' in c.peticiones[0]['system']
+        assert ch.pending and 'proponer_accion' in [t['name'] for t in c.peticiones[0]['tools']] and 'PROHIBIDO' in c.peticiones[0]['system']
         portal.return_value = {'ok': True, 'hecho': True, 'resumen': 'Hecho: mensaje enviado a Ana García.'}
         assert nt.respond(ch.notifier, 'Sí', ch) == '✅ Hecho: mensaje enviado a Ana García.'
         enviado = portal.call_args[0][1]
@@ -433,6 +434,8 @@ def test_said_yes_y_wants_start():
     assert fc._wants_start('aplica las mejoras') and fc._wants_start('hazlo') and not fc._wants_start('¿ventas de hoy?')
     assert fc._wants_start('que apliques las mejoras mencionadas')
     assert fc._wants_start('las mejoras mencionadas') and not fc._wants_start('qué puedes mejorar de la empresa')
+    assert fc._wants_start('asigna una tarea de seguimiento') and fc._wants_start('pon a trabajar a los agentes')
+    assert fc._wants_start('diagnosticar la base de datos') and fc._wants_start('responde el chat del cliente')
 
 
 def test_web_hazlo_sin_notifier_siembra_y_arma_encargo(monkeypatch):
@@ -472,3 +475,67 @@ def test_web_apliques_las_mejoras_no_pasa_por_el_modelo(monkeypatch):
         )
         assert '¿Lo hago?' in out and 'NO DEBERIA' not in out
         assert not c.peticiones and fc._web[('auth0|jefe', ORG)].pending['kind'] == 'store_improve'
+
+
+def test_asignar_tarea_y_arrancar_trabajador_con_si():
+    asig = llamada('asignar_tarea', {
+        'empresa': 'Nova Demo Portal',
+        'titulo': 'Seguimiento de chats abiertos y plantillas de atención',
+        'detalle': 'Priorizar pendientes',
+    })
+    trab = llamada('arrancar_trabajador', {
+        'empresa': 'Nova Demo Portal',
+        'trabajador': 'Ana Bot',
+        'titulo': 'Atender incidencias urgentes de la tienda hoy',
+    })
+    ch, c, _ = con_acciones(asig, texto('¿Lo hago?'), trab, texto('¿Lo hago?'))
+    with patch.object(fc, 'report_spend', return_value=False), \
+            patch('app.eliot_office_spawn.spawn_and_start', return_value={'task_id': 't-asig', 'execution_started': True, 'run_status': 'running', 'worker_id': 'w1'}) as spawn, \
+            patch('app.eliot_office_spawn.find_worker_by_name', return_value=('w-ana', 'd1', 'Ana Bot')):
+        ch.ask('asigna seguimiento de chats')
+        assert ch.pending and ch.pending['kind'] == 'office_spawn'
+        assert 'asignar_tarea' in [t['name'] for t in c.peticiones[0]['tools']]
+        assert nt.respond(ch.notifier, 'si', ch).startswith('✅ Oficina')
+        assert spawn.call_args[0][0] == ORG
+        ch.ask('pon a Ana Bot a trabajar')
+        assert ch.pending['worker_id'] == 'w-ana'
+        assert '✅' in nt.respond(ch.notifier, 'hazlo', ch)
+        assert spawn.call_args[1].get('worker_id') == 'w-ana' or spawn.call_args.kwargs.get('worker_id') == 'w-ana'
+
+
+def test_monitorear_bd_solo_lee():
+    n, feeds = notifier(), {ORG: {'url': FEED, 'secret': 's' * 40, 'kind': 'database', 'db_url': 'mysql://x'}}
+    payload = {'ok': True, 'agentes': [
+        {'id': 'w1', 'nombre': 'Pedidos', 'estado': 'error',
+         'avisos': [{'titulo': 'No pude consultar', 'propuesta': 'Abre el puerto', 'n': 1, 'clave': 'consulta_fallida'}]},
+    ]}
+    with patch('app.eliot_company_db.summary', return_value=(payload, None)):
+        out = fc.run_tool(n, 'monitorear_bd', {'empresa': 'Nova Demo Portal'}, 1000.0, feeds)
+    assert out['estado'] == 'con_errores' and out['vigilantes_con_error'] == 1
+    assert 'Solo lectura' in out['nota']
+
+
+def test_lanzar_mejora_tool_y_web_pon_a_trabajar(monkeypatch):
+    mejora = llamada('lanzar_mejora', {'empresa': 'Nova Demo Portal'})
+    ch, c, _ = con_acciones(mejora, texto('¿Lo hago?'))
+    prop = {'accion': 'settings_set', 'datos': {'clave': 'chat_enabled', 'valor': '1'}, 'resumen': 'Chat on'}
+    previa = {'ok': True, 'hecho': False, 'resumen': 'Cambiar chat_enabled → 1'}
+    with patch.object(fc, 'report_spend', return_value=False), \
+            patch('app.eliot_store_improve.writes_enabled', return_value=True), \
+            patch('app.eliot_store_improve.draft_proposals', return_value=[prop]), \
+            patch('app.eliot_store_improve.read_setting_value', return_value='0'), \
+            patch('app.eliot_company_db.act', return_value=previa):
+        feeds = {ORG: {'url': FEED, 'secret': 's' * 40, 'actions': {'settings_set': True}}}
+        with patch.object(nt, 'companies', return_value=[(ORG, 'Nova Demo Portal', feeds[ORG])]):
+            ch.ask('lanza una mejora')
+            assert ch.pending['kind'] == 'store_improve' and 'lanzar_mejora' in [t['name'] for t in c.peticiones[0]['tools']]
+    monkeypatch.setenv('ANTHROPIC_API_KEY', 'k')
+    monkeypatch.delenv('ELIOT_FREDDY_ACTIONS', raising=False)
+    fc._web.clear()
+    monkeypatch.setattr(nt, '_notifier', notifier())
+    with patch.object(nt, 'companies', return_value=[]), \
+            patch('app.eliot_office_spawn.spawn_and_start', return_value={'task_id': 'trab-1', 'execution_started': True, 'run_status': 'running'}):
+        first, _ = fc.web_answer('auth0|jefe', ORG, [ORG], 'pon a trabajar a los trabajadores', company_name='Nova Demo Portal')
+        assert '¿Lo hago?' in first and fc._web[('auth0|jefe', ORG)].pending['kind'] == 'office_spawn'
+        done, _ = fc.web_answer('auth0|jefe', ORG, [ORG], 'si', company_name='Nova Demo Portal')
+        assert 'trab-1' in done
