@@ -38,24 +38,39 @@ Al arrancar corre `ops/start.sh`: instala el esquema y levanta el API. Generate 
 
 Si el log dice `KeyError: 'PGHOST'` o `falta DATABASE_URL`: el Postgres está en el proyecto pero **no está enganchado** al API. Servicio de la API → **Variables** → New Variable → **Add a variable reference** → Postgres → `DATABASE_URL` → Redeploy.
 
-### 4. Web
+### 4. Web (Administrador 360)
 **+ Create** → **GitHub Repository** otra vez, mismo repo.
 
 - Root directory: `web`
-- Variables de **build**:
+- Variables de **build** (Railway las inyecta en el Dockerfile):
 
 ```
 VITE_API_ROOT=https://TU-API.up.railway.app
 VITE_AUTH0_DOMAIN=tu-tenant.eu.auth0.com
 VITE_AUTH0_CLIENT_ID=…
 VITE_AUTH0_AUDIENCE=https://api.eliot.internal
+VITE_APP_ENV=production
+VITE_APP_NAME=Administrador 360
 ```
 
-Generate Domain. Copia esa URL a `ELIOT_FRONTEND_ORIGINS` del API y redespliega el API una vez.
+Generate Domain. Copia esa URL a `ELIOT_FRONTEND_ORIGINS` / `ELIOT_FRONTEND_ORIGIN` del API y redespliega el API una vez.
 
-En Auth0: Allowed Callback / Logout / Web Origins = la URL de la web.
+### 5. Auth0 (SPA)
+En Auth0 → Applications → tu app tipo **Single Page Application**:
 
-Lista completa: `deploy/env.railway.example`.
+| Campo | Valor |
+| --- | --- |
+| Allowed Callback URLs | `https://TU-WEB/` |
+| Allowed Logout URLs | `https://TU-WEB/` |
+| Allowed Web Origins | `https://TU-WEB` |
+| Allowed Origins (CORS) | `https://TU-WEB` |
+
+API Identifier (Audience) = `https://api.eliot.internal` (el mismo en web `VITE_AUTH0_AUDIENCE` y API `ELIOT_OIDC_AUDIENCE`).
+Scopes usados: `openid profile email offline_access read:tasks create:tasks`.
+
+Dominio propio (opcional): en Railway → web → Settings → Networking → Custom Domain; luego actualiza Auth0 y `ELIOT_FRONTEND_ORIGINS`.
+
+Lista completa: `deploy/env.railway.example` y `web/.env.example`.
 
 ## Si aún no tienes el código en GitHub
 

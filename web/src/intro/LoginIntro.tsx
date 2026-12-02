@@ -5,6 +5,7 @@ import type {Factory,FactoryPlot} from "../fabrica/factoryEngine";
 import {factoryPose} from "../fabrica/plots";
 import type {AuthResult} from "../auth";
 import {rememberEmail,readRememberedEmail} from "../auth";
+import {APP_MARK,APP_MARK_ACCENT,APP_NAME,APP_TAGLINE} from "../brand";
 import "./intro.css";
 
 /** Duración del vuelo (ms) y momento en que aparece el rótulo. */
@@ -79,10 +80,10 @@ export function LoginIntro({onLogin,onSignup,error,own,invited=false,still=false
   <div className="intro-front">
    <div className="intro-title" aria-hidden={phase==="fly"}>
     <Halo part="back"/>
-    <h1 aria-label="Administrador 360"><span aria-hidden="true">Administrador</span><b aria-hidden="true">360</b></h1>
+    <h1 aria-label={APP_NAME}><span aria-hidden="true">{APP_MARK}</span><b aria-hidden="true">{APP_MARK_ACCENT}</b></h1>
     <Halo part="front"/>
    </div>
-   <p className="intro-tag">Tu centro de mando</p>
+   <p className="intro-tag">{APP_TAGLINE}</p>
    {own?<form className="intro-card" aria-label={mode==="signup"?"Crear cuenta":mode==="reset"?"Recuperar contraseña":"Acceso"} onSubmit={e=>{e.preventDefault();void ownSubmit();}}>
     {invited&&<p className="intro-invite" role="status">👁 Tienes una <strong>invitación de solo consulta</strong>. {mode==="signup"?"Crea tu cuenta y se activará sola.":own.signup?"Entra con tu cuenta y se activará sola.":"Entra con tu cuenta y se activará sola. Ahora mismo no se pueden crear cuentas nuevas."}</p>}
     {own.signup&&invited&&mode!=="reset"&&<div className="intro-tabs" role="tablist" aria-label="Qué quieres hacer"><button type="button" role="tab" aria-selected={mode==="signup"} onClick={()=>go("signup")}>Crear cuenta</button><button type="button" role="tab" aria-selected={mode==="login"} onClick={()=>go("login")}>Ya tengo cuenta</button></div>}
