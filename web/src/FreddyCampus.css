@@ -210,10 +210,16 @@
  .campus-lot{position:relative;left:auto!important;right:auto!important;top:auto!important;transform:none!important;width:auto;padding:10px}
  .campus-lot.lot-5{grid-column:1/-1}
  .campus-lot strong{font-size:var(--fs-3)}
- .campus-canvas{height:min(70vh,460px)}
+ .campus-canvas{height:min(58svh,460px)}
  .wizard-caps,.wizard-deps{grid-template-columns:1fr}
  .wizard-steps{grid-template-columns:repeat(2,1fr)}
- .wizard{padding:16px}
+ .wizard{padding:16px;width:min(100%,100vw);max-height:min(92svh,900px);border-radius:18px 18px 0 0}
+ .wizard-backdrop{align-items:end;padding:0;padding-bottom:env(safe-area-inset-bottom,0px)}
+}
+@media(max-width:420px){
+ .campus-stats,.campus-caps,.campus-plot-strip{grid-template-columns:1fr}
+ .campus-actions{flex-direction:column}
+ .campus-actions>button{width:100%}
 }
 
 /* Gestión de la empresa */

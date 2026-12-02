@@ -40,13 +40,15 @@ button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-vis
 .task-assignee-buttons .button-outline{background:var(--o-surface);color:var(--o-text)}
 footer{color:var(--o-dim)}
 
-/* Campus y Oficina a pantalla completa dentro del área de trabajo */
-.campus-workspace .work-main,.company-office-workspace .work-main{background:var(--o-bg)}
-.company-office-workspace .greeting,.company-office-workspace .greeting+p,.company-office-workspace .demo-banner{display:none}
-.company-office-workspace .panel{max-width:none;background:transparent;border:0;box-shadow:none;padding:0;margin-top:6px}
-.company-office-workspace .panel>.eyebrow,.company-office-workspace .panel>h1,.company-office-workspace .panel>p{display:none}
-.company-office-workspace .work-main{padding:14px clamp(12px,2vw,26px)}
+/* Campus, Oficina y Director a pantalla completa dentro del área de trabajo */
+.campus-workspace .work-main,.company-office-workspace .work-main,.director-workspace .work-main{background:var(--o-bg)}
+.company-office-workspace .greeting,.company-office-workspace .greeting+p,.company-office-workspace .demo-banner,
+.director-workspace .greeting,.director-workspace .greeting+p,.director-workspace .demo-banner{display:none}
+.company-office-workspace .panel,.director-workspace .panel{max-width:none;background:transparent;border:0;box-shadow:none;padding:0;margin-top:6px}
+.company-office-workspace .panel>.eyebrow,.company-office-workspace .panel>h1,.company-office-workspace .panel>p,
+.director-workspace .panel>.eyebrow,.director-workspace .panel>h1,.director-workspace .panel>p{display:none}
+.company-office-workspace .work-main,.director-workspace .work-main{padding:14px clamp(12px,2vw,26px)}
 .company-office-workspace .sidebar{width:200px;padding:22px 12px}
 .company-office-workspace .sidebar nav{margin-top:20px;gap:3px}
 .company-office-workspace .nav-button{font-size:var(--fs-3);padding:9px 12px;border-radius:8px}
-@media(max-width:760px){.company-office-workspace .sidebar{width:100%}}
+@media(max-width:760px){.company-office-workspace .sidebar,.director-workspace .sidebar{width:100%}}

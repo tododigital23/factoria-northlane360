@@ -197,15 +197,21 @@
 }
 @media(max-width:600px){
  .office-topbar{gap:8px}.office-top-actions .office-primary{padding:8px 14px;font-size:var(--fs-3)}
- .office-scene3d{height:440px}
  .office-hint span{display:none}
  .office-stage:not([data-near]) .office-scene3d .office-pill:not(.owner):not(.freddy){display:none}
- .office-scene3d{height:400px}
+ .office-scene3d{height:min(58svh,480px)}
  .office-card strong{font-size:var(--fs-4)}
- .memory-card{top:auto;bottom:62px;right:8px;width:calc(100% - 16px);max-height:60%}
- .office-modal{padding:22px 18px;border-radius:20px}
+ .memory-card{top:auto;bottom:max(62px,calc(env(safe-area-inset-bottom,0px) + 52px));right:8px;left:8px;width:auto;max-height:55%}
+ .office-modal{padding:22px 18px;border-radius:20px 20px 0 0}
  .office-map2d{grid-template-columns:1fr!important}
  .agent-bar>div{padding:14px 4px}
+ .office-tabs{gap:6px;margin:10px 0 8px}
+ .office-tabs button{padding:8px 12px;font-size:var(--fs-2)}
+ .portal-agents-list{grid-template-columns:1fr}
+ .te-toca-panel{padding:12px}
+ .agent-chat{width:100%;max-height:min(92svh,900px);border-radius:18px 18px 0 0}
+ .agent-chat-log{min-height:30svh}
+ .office-arrival-toast{bottom:max(58px,calc(env(safe-area-inset-bottom,0px) + 48px))}
 }
 
 /* Agentes del portal propio de la empresa (solo cifras) */

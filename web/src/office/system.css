@@ -70,7 +70,7 @@ button:disabled{opacity:1;background:var(--o-surface-2);color:var(--o-dim);borde
  :root .workspace .nav-button{flex:none;width:auto;min-height:44px;padding:0 14px;border-radius:999px;border:1px solid var(--o-line);background:var(--o-surface);color:var(--o-muted);font-size:var(--fs-3);white-space:nowrap;scroll-snap-align:center}
  :root .workspace .nav-button.selected{background:var(--o-orange);border-color:var(--o-orange);color:var(--o-on-orange);font-weight:650}
  :root .workspace .nav-button:last-child{margin-right:24px}
- :root .workspace .work-main{padding:12px max(12px,env(safe-area-inset-left,0px)) 28px}
+ :root .workspace .work-main{padding:12px max(12px,env(safe-area-inset-left,0px)) max(28px,env(safe-area-inset-bottom,0px))}
  :root .workspace .work-top{position:absolute;top:2px;right:max(10px,env(safe-area-inset-right,0px));z-index:31;margin:0;padding:0}
  :root .workspace .work-top .stage{display:none}
  :root .workspace .work-top .button-outline{min-height:44px;padding:0 12px;font-size:var(--fs-2);border-color:transparent;background:transparent;color:var(--o-orange-ink);font-weight:650}
@@ -109,9 +109,52 @@ button:disabled{opacity:1;background:var(--o-surface-2);color:var(--o-dim);borde
  :root .office-crumbs:not(:has(select)){display:none}
  :root .office-top-actions{width:100%;justify-content:space-between}
  :root .office-top-actions button{white-space:nowrap;padding-inline:12px;font-size:var(--fs-2)}
+ :root .office-title-row{gap:10px}
  :root .office-title-row h1{font-size:22px;margin:0}
  :root .office-title-row p{display:none}
  :root .office-title-row p.office-greeting{display:block;font-size:var(--fs-2);margin-top:2px}
+ :root .office-title-actions{flex-wrap:wrap;gap:8px;width:100%}
+ :root .office-scene3d{height:min(58svh,520px)}
+ :root .office-zoom{bottom:max(10px,env(safe-area-inset-bottom,0px));right:max(8px,env(safe-area-inset-right,0px))}
+ :root .office-agent-overlay{left:0;right:0;top:auto;bottom:0;transform:none;width:100%;padding:0 10px max(10px,env(safe-area-inset-bottom,0px));box-sizing:border-box}
+ :root .office-agent-overlay>.agent-bubble{border-radius:18px 18px 14px 14px;max-height:min(52svh,420px);overflow:auto}
+ :root .office-modal-backdrop{align-items:end;padding:0;padding-bottom:env(safe-area-inset-bottom,0px)}
+ :root .agent-chat{width:100%;max-width:none;max-height:min(92svh,900px);border-radius:18px 18px 0 0}
+ :root .office-modal{width:100%;max-width:none;max-height:min(92svh,900px);border-radius:18px 18px 0 0;margin:0}
+ :root .team-sidebar{order:3}
+ :root .team-sidebar h2{font-size:var(--fs-4)}
+ :root .team-filters{overflow-x:auto;flex-wrap:nowrap;scrollbar-width:none}
+ :root .team-filters::-webkit-scrollbar{display:none}
+
+ /* Director virtual: chat a casi toda la pantalla, sin cabecera duplicada. */
+ :root .director-workspace .demo-banner{display:none}
+ :root .director-workspace .greeting,:root .director-workspace .greeting+p{display:none}
+ :root .eliot-console{margin-top:0;border-radius:16px;border-left:0;border-right:0}
+ :root .eliot-presentation{min-height:0;padding:14px 14px 12px;gap:12px;align-items:stretch}
+ :root .eliot-presentation-copy p,:root .eliot-mode{display:none}
+ :root .eliot-presentation h2{font-size:var(--fs-5);margin:4px 0}
+ :root .eliot-chat-body{padding:12px}
+ :root .eliot-chat-transcript{min-height:40svh;max-height:none;flex:1}
+ :root .eliot-chat-form{position:sticky;bottom:0;padding-bottom:max(4px,env(safe-area-inset-bottom,0px));background:#fff;z-index:2}
+ :root .eliot-quick-questions{display:flex;overflow-x:auto;gap:8px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+ :root .eliot-quick-questions::-webkit-scrollbar{display:none}
+ :root .eliot-quick-questions button{flex:none;white-space:nowrap}
+
+ /* Paneles genéricos y toasts: márgenes seguros. */
+ :root .workspace .greeting{font-size:clamp(22px,6vw,28px);margin-top:12px}
+ :root .workspace .panel{padding:16px;border-radius:16px}
+ :root .read-only-toast{bottom:max(16px,env(safe-area-inset-bottom,0px))}
+ :root .invite-note{top:max(12px,env(safe-area-inset-top,0px))}
+}
+
+/* Teléfonos estrechos: iconos en el menú, más sitio para la escena. */
+@media(max-width:420px){
+ :root .workspace .nav-button{position:relative;padding:0 11px;gap:0}
+ :root .workspace .nav-txt{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+ :root .workspace .nav-button.nav-more .nav-txt{position:static;width:auto;height:auto;clip:auto;overflow:visible;font-size:var(--fs-2)}
+ :root .workspace .nav-ico{width:auto;font-size:18px}
+ :root .office-top-actions .office-primary{flex:1}
+ :root .office-top-actions .office-ghost{display:none}
 }
 
 /* ---------- Menú integrado: lo principal arriba, el resto recogido, y modo estrecho para ver la escena más grande ---------- */

@@ -90,7 +90,20 @@
 .eliot-chat-entry button{padding:12px 22px;background:#343b5b;border-radius:12px;color:#fff;font-size:var(--fs-3);font-weight:700}
 .eliot-chat-entry button:disabled{opacity:.5}
 .eliot-footnote{font-size:var(--fs-1);color:#3b4eb0;line-height:1.5;margin:0}
-@media(max-width:620px){.eliot-presentation{padding:22px 15px;gap:12px;flex-direction:column;text-align:center}.eliot-hologram{height:105px;width:105px;min-width:105px}.eliot-core{font-size:55px}.eliot-presentation h2{font-size:var(--fs-7)}.eliot-chat-entry{flex-direction:column}.eliot-message{max-width:97%}}
+@media(max-width:620px){
+ .eliot-console{border-radius:16px;margin-top:8px}
+ .eliot-presentation{padding:16px 14px;gap:12px;flex-direction:column;text-align:center;min-height:0}
+ .eliot-hologram{height:105px;width:105px;min-width:105px}
+ .eliot-core{font-size:55px}
+ .eliot-presentation h2{font-size:var(--fs-6);margin:4px 0}
+ .eliot-chat-body{padding:14px}
+ .eliot-chat-toolbar{flex-direction:column;align-items:stretch}
+ .eliot-chat-toolbar select{min-width:0;width:100%}
+ .eliot-chat-transcript{min-height:36svh;max-height:none;padding:14px 12px}
+ .eliot-chat-entry{flex-direction:column}
+ .eliot-chat-entry button{width:100%}
+ .eliot-message{max-width:97%}
+}
 
 /* Eliot voice proof of concept: the holographic indicator reflects *actual* browser state. */
 .eliot-hologram.is-listening .eliot-orbit.outer{border-color:#433ae9;box-shadow:0 0 27px #433ae999,inset 0 0 20px #3228e777;animation:eliot-voice-pulse 1.35s ease-in-out infinite}
