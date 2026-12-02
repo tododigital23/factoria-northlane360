@@ -323,6 +323,83 @@ def cancel_failed_tasks_after_notice(organization_id: str | UUID, limit: int = 2
         return 0
 
 
+def settle_ready_drafts(organization_id: str | UUID, limit: int = 50) -> int:
+    """Cierra pending cuyo último análisis de título ya terminó (borrador listo).
+
+    Así dejan de contar como «Te necesita» / En espera aunque el front sea viejo.
+    El borrador sigue en el historial de la tarea.
+    """
+    conn = _admin()
+    if not conn:
+        return 0
+    org = str(organization_id)
+    lim = max(1, min(int(limit or 50), 100))
+    try:
+        with conn:
+            rows = conn.execute(
+                """UPDATE eliot.ai_tasks t SET status='completed', updated_at=now()
+                   WHERE t.organization_id=%s AND t.status IN ('pending','queued','running')
+                   AND EXISTS (
+                     SELECT 1 FROM eliot.ai_analysis_runs r
+                     WHERE r.organization_id=t.organization_id AND r.task_id=t.id
+                       AND r.status='completed'
+                   )
+                   AND id IN (
+                     SELECT t2.id FROM eliot.ai_tasks t2
+                     WHERE t2.organization_id=%s AND t2.status IN ('pending','queued','running')
+                       AND EXISTS (
+                         SELECT 1 FROM eliot.ai_analysis_runs r2
+                         WHERE r2.organization_id=t2.organization_id AND r2.task_id=t2.id
+                           AND r2.status='completed'
+                       )
+                     ORDER BY t2.created_at ASC
+                     LIMIT %s
+                   )
+                   RETURNING id""",
+                (org, org, lim),
+            ).fetchall()
+            for r in rows:
+                try:
+                    conn.execute(
+                        """INSERT INTO eliot.ai_task_events(organization_id,task_id,worker_id,event_type,message)
+                           VALUES (%s,%s,NULL,'completed',%s)""",
+                        (org, r[0], "Draft ready: auto-closed so owner is not asked to review"),
+                    )
+                except Exception:
+                    pass
+            return len(rows)
+    except Exception as exc:
+        print("office_spawn: settle_ready_drafts FALLÓ:", type(exc).__name__, str(exc)[:160], flush=True)
+        return 0
+
+
+def complete_task_after_draft(organization_id: str | UUID, task_id: str | UUID) -> bool:
+    """Marca la tarea completed tras un borrador de análisis exitoso."""
+    conn = _admin()
+    if not conn:
+        return False
+    try:
+        with conn:
+            row = conn.execute(
+                """UPDATE eliot.ai_tasks SET status='completed', updated_at=now()
+                   WHERE organization_id=%s AND id=%s
+                     AND status IN ('pending','queued','running','blocked')
+                   RETURNING id""",
+                (str(organization_id), str(task_id)),
+            ).fetchone()
+            if not row:
+                return False
+            conn.execute(
+                """INSERT INTO eliot.ai_task_events(organization_id,task_id,worker_id,event_type,message)
+                   VALUES (%s,%s,NULL,'completed',%s)""",
+                (str(organization_id), row[0], "Analysis draft completed; task closed without owner review gate"),
+            )
+            return True
+    except Exception as exc:
+        print("office_spawn: complete_task_after_draft FALLÓ:", type(exc).__name__, str(exc)[:120], flush=True)
+        return False
+
+
 def reset_office_tasks(organization_id: str | UUID, limit: int = 200) -> dict:
     """Cancela tareas abiertas (y las que siguen pidiendo revisión) y deja workers idle.
 
@@ -370,6 +447,11 @@ def reset_office_tasks(organization_id: str | UUID, limit: int = 200) -> dict:
                 (org,),
             ).fetchall()
             out["workers_idle"] = len(idle)
+        # Cierra también borradores ya hechos por si quedaron pending.
+        try:
+            out["settled"] = settle_ready_drafts(organization_id, limit=lim)
+        except Exception:
+            out["settled"] = 0
         return out
     except Exception as exc:
         print("office_spawn: reset_office FALLÓ:", type(exc).__name__, str(exc)[:160], flush=True)

@@ -135,6 +135,13 @@ def start_for_owner_task(organization_id, task_id, worker_id, subject: str) -> d
         out["run_status"] = outcome
         if outcome == "failed":
             out["reason"] = reason or "draft_failed"
+        elif outcome == "completed":
+            # Cierra la tarea: el borrador ya está hecho; no pedir revisión al jefe.
+            try:
+                from app import eliot_office_spawn as spawn
+                spawn.complete_task_after_draft(org, task)
+            except Exception:
+                print("auto_analysis: complete_task_after_draft falló", flush=True)
         return out
     except Exception:
         out["reason"] = "persist_failed"

@@ -92,7 +92,9 @@ def summarize(org,departments,workers,tasks,histories,leases,reviews,now=None,an
   if run_status=='running':
    phase,animation_until='analyzing',(now+timedelta(seconds=30)).isoformat()
   elif run_status=='completed':
-   phase,animation_until='awaiting_review',None
+   # Borrador de título ya hecho: no pide al propietario («Te necesita»).
+   # El informe queda en Tareas; el agente vuelve a disponible.
+   continue
   elif run_status=='failed':
    phase,animation_until='attention',None
   else:

@@ -82,6 +82,25 @@ def test_reset_office_sin_db():
     assert out["reason"] == "no_db" and out["cancelled"] == 0
 
 
+def test_settle_ready_drafts_cierra_pending():
+    conn = MagicMock()
+    conn.__enter__ = MagicMock(return_value=conn)
+    conn.__exit__ = MagicMock(return_value=False)
+    conn.execute.return_value.fetchall.return_value = [("t1",), ("t2",)]
+    with patch.object(spawn, "_admin", return_value=conn):
+        n = spawn.settle_ready_drafts(uuid4())
+    assert n == 2
+
+
+def test_complete_task_after_draft():
+    conn = MagicMock()
+    conn.__enter__ = MagicMock(return_value=conn)
+    conn.__exit__ = MagicMock(return_value=False)
+    conn.execute.return_value.fetchone.return_value = ("t1",)
+    with patch.object(spawn, "_admin", return_value=conn):
+        assert spawn.complete_task_after_draft(uuid4(), uuid4()) is True
+
+
 def test_record_applied_complete_sin_analisis():
     org = uuid4()
     worker = str(uuid4())

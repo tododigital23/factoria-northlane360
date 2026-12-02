@@ -27,5 +27,14 @@ def office(organization_id:UUID,authorization:str|None=Header(default=None)):
     latest=max(rows,key=lambda r:(r[4],str(r[0])))
     if latest[3]=='completed':
      cur.execute('SELECT decision FROM eliot.my_document_work_review(%s,%s,%s)',(organization_id,t[0],latest[1]));r=cur.fetchone();reviews[key]=r[0] if r else 'unavailable'
+  # Cierra pending con borrador ya hecho (sale de «Te necesita» aunque el front sea viejo).
+  try:
+   from app import eliot_office_spawn as spawn
+   closed=spawn.settle_ready_drafts(organization_id)
+   if closed:
+    cur.execute('SELECT task_id,department_id,assignee_worker_id,task_title,task_status,created_at FROM eliot.my_tasks(%s)',(organization_id,))
+    tasks=cur.fetchall()
+  except Exception:
+   print('office_api: settle_ready_drafts falló',flush=True)
   return summarize(organization_id,departments,workers,tasks,histories,leases,reviews,analysis_runs=analysis)
  except (ValueError,TypeError,KeyError,IndexError,AttributeError):raise HTTPException(503,'Office records could not be verified') from None

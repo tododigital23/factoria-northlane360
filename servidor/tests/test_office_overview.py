@@ -25,7 +25,7 @@ def test_idle_or_administratively_working_never_invents_live_execution():
  assert view()['workers'][0]['phase']=='available'
  r=view(workers=[(W,D,'Programador','Docs','working')]);assert r['workers'][0]['phase']=='unconfirmed' and r['workers'][0]['animation_until'] is None
 
-def test_title_draft_analysis_run_makes_agent_work_then_await_review():
+def test_title_draft_analysis_run_makes_agent_work_then_frees_owner():
  run=uuid4()
  running=summarize(ORG,DEPTS,WORKERS,TASKS,{},{},{},NOW,{str(T):[(run,'running',NOW-timedelta(seconds=5),None)]})
  assert running['workers'][0]['phase']=='analyzing'
@@ -35,7 +35,8 @@ def test_title_draft_analysis_run_makes_agent_work_then_await_review():
  assert all(j.get('kind')!='title_draft' for j in running['recent_jobs'])
  assert all(j['state']!='running' for j in running['recent_jobs'])
  done=summarize(ORG,DEPTS,WORKERS,TASKS,{},{},{},NOW,{str(T):[(run,'completed',NOW-timedelta(minutes=1),NOW)]})
- assert done['workers'][0]['phase']=='awaiting_review'
+ # Borrador listo: el agente queda libre; no «awaiting_review» / Te necesita.
+ assert done['workers'][0]['phase']=='available'
  assert done['workers'][0]['animation_until'] is None
  assert done['attention_records_in_sample']<=done['sample']['tasks_scanned']*20
 
