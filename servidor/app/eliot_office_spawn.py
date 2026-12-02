@@ -323,6 +323,60 @@ def cancel_failed_tasks_after_notice(organization_id: str | UUID, limit: int = 2
         return 0
 
 
+def reset_office_tasks(organization_id: str | UUID, limit: int = 200) -> dict:
+    """Cancela tareas abiertas (y las que siguen pidiendo revisión) y deja workers idle.
+
+    Sirve para salir de bucles de «Te necesita» / Reporte diario y empezar limpio.
+    No borra filas: status=cancelled (desaparecen del listado de la oficina).
+    """
+    out = {"cancelled": 0, "workers_idle": 0, "reason": None}
+    conn = _admin()
+    if not conn:
+        out["reason"] = "no_db"
+        return out
+    org = str(organization_id)
+    lim = max(1, min(int(limit or 200), 500))
+    try:
+        with conn:
+            rows = conn.execute(
+                """UPDATE eliot.ai_tasks SET status='cancelled', updated_at=now()
+                   WHERE organization_id=%s
+                   AND status IN ('pending','blocked','failed','running','queued','completed')
+                   AND id IN (
+                     SELECT id FROM eliot.ai_tasks
+                     WHERE organization_id=%s
+                       AND status IN ('pending','blocked','failed','running','queued','completed')
+                     ORDER BY created_at ASC
+                     LIMIT %s
+                   )
+                   RETURNING id""",
+                (org, org, lim),
+            ).fetchall()
+            out["cancelled"] = len(rows)
+            for r in rows:
+                try:
+                    conn.execute(
+                        """INSERT INTO eliot.ai_task_events(organization_id,task_id,worker_id,event_type,message)
+                           VALUES (%s,%s,NULL,'cancelled',%s)""",
+                        (org, r[0], "Office reset by owner: start fresh"),
+                    )
+                except Exception:
+                    pass
+            idle = conn.execute(
+                """UPDATE eliot.ai_workers SET operating_state='idle'
+                   WHERE organization_id=%s AND operating_state<>'inactive'
+                     AND operating_state<>'idle'
+                   RETURNING id""",
+                (org,),
+            ).fetchall()
+            out["workers_idle"] = len(idle)
+        return out
+    except Exception as exc:
+        print("office_spawn: reset_office FALLÓ:", type(exc).__name__, str(exc)[:160], flush=True)
+        out["reason"] = "reset_failed"
+        return out
+
+
 def resolve_notified_store_fallos(feed: dict, refs: list) -> int:
     """Marca fallos avisados en store_activity_log como resueltos (si hay columna resolved_at)."""
     if not refs or not isinstance(feed, dict):

@@ -216,6 +216,7 @@ def test_en_la_web_contesta_el_mismo_freddy_solo_al_propietario_y_solo_de_sus_em
         assert 'proponer_accion' in tools and 'arrancar_trabajo' in tools
         assert 'asignar_tarea' in tools and 'arrancar_trabajador' in tools
         assert 'lanzar_mejora' in tools and 'responder_chat_tienda' in tools and 'monitorear_bd' in tools
+        assert 'limpiar_oficina' in tools
         assert 'oficina de «Nova Demo Portal»' in c.peticiones[0]['system'] and 'Tareas: 3 pendientes' in c.peticiones[0]['system']
         assert fc.web_answer('auth0|jefe', ORG, [ORG], '¿de quién es ab-ORD-1?') == ('Es Ana.', True)   # con datos de clientes: se marca
     assert len(fc._web) == 1
@@ -539,3 +540,29 @@ def test_lanzar_mejora_tool_y_web_pon_a_trabajar(monkeypatch):
         assert '¿Lo hago?' in first and fc._web[('auth0|jefe', ORG)].pending['kind'] == 'office_spawn'
         done, _ = fc.web_answer('auth0|jefe', ORG, [ORG], 'si', company_name='Nova Demo Portal')
         assert 'trab-1' in done
+
+
+def test_limpiar_oficina_arm_y_confirm(monkeypatch):
+    limpia = llamada('limpiar_oficina', {'empresa': 'Nova Demo Portal'})
+    ch, c, _ = con_acciones(limpia, texto('¿Lo hago?'))
+    with patch.object(fc, 'report_spend', return_value=False), \
+            patch('app.eliot_office_spawn.reset_office_tasks', return_value={'cancelled': 5, 'workers_idle': 2, 'reason': None}) as reset:
+        ch.ask('borra todas las tareas')
+        assert ch.pending and ch.pending['kind'] == 'office_reset'
+        assert 'limpiar_oficina' in [t['name'] for t in c.peticiones[0]['tools']]
+        done = nt.respond(ch.notifier, 'si', ch)
+        assert done.startswith('✅ Oficina limpia') and '5' in done
+        reset.assert_called_once_with(ORG)
+    monkeypatch.setenv('ANTHROPIC_API_KEY', 'k')
+    monkeypatch.delenv('ELIOT_FREDDY_ACTIONS', raising=False)
+    fc._web.clear()
+    monkeypatch.setattr(nt, '_notifier', notifier())
+    with patch.object(nt, 'companies', return_value=[]), \
+            patch('app.eliot_office_spawn.reset_office_tasks', return_value={'cancelled': 3, 'workers_idle': 1, 'reason': None}):
+        first, _ = fc.web_answer(
+            'auth0|jefe', ORG, [ORG], 'borra todas las tareas para empezar de nuevo',
+            company_name='Nova Demo Portal',
+        )
+        assert '¿Lo hago?' in first and fc._web[('auth0|jefe', ORG)].pending['kind'] == 'office_reset'
+        done, _ = fc.web_answer('auth0|jefe', ORG, [ORG], 'hazlo', company_name='Nova Demo Portal')
+        assert 'Oficina limpia' in done and '3' in done

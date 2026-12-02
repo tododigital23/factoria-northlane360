@@ -61,9 +61,10 @@ Herramientas de escritura (dejan PENDIENTE; el sistema ejecuta solo con «sí» 
 - proponer_accion / responder_chat_tienda: portal (agente, reintentar, responder a cliente, fecha…).
 - lanzar_mejora / arrancar_trabajo mejora_tienda: settings o FTP de la tienda.
 - asignar_tarea / arrancar_trabajador / arrancar_trabajo encargo_oficina: crea tarea, asigna trabajador y arranca borrador.
+- limpiar_oficina: cancela todas las tareas abiertas y deja workers idle (salir de bucles / empezar de nuevo).
 - monitorear_bd: solo lectura de MySQL/tienda; si hay fallo grave, ofrece diagnosticar con encargo_oficina.
 
-PROHIBIDO: «no puedo aplicar», «no tengo herramientas», «no puedo iniciar», «eso va solo en el panel» cuando estas tools existen. Ante mejoras, hazlo, asigna, pon a trabajar, responde chat o problemas de BD: llama la tool en ese turno.
+PROHIBIDO: «no puedo aplicar», «no tengo herramientas», «no puedo iniciar», «eso va solo en el panel» cuando estas tools existen. Ante mejoras, hazlo, asigna, pon a trabajar, limpia oficina, responde chat o problemas de BD: llama la tool en ese turno.
 
 Tras proponer, copia el resumen y termina con: «¿Lo hago? Responde sí o hazlo.». Una acción cada vez. Si faltan datos (cliente, mensaje, título), pregunta antes. Cobros/devoluciones/altas/bajas/borrar: panel."""
 
@@ -154,12 +155,23 @@ MONITOR_TOOL = {
         'properties': {'empresa': {'type': 'string'}},
     },
 }
+RESET_TOOL = {
+    'name': 'limpiar_oficina',
+    'description': (
+        'Propone cancelar todas las tareas de la oficina (pending/running/failed/completed/…) '
+        'y dejar trabajadores idle para empezar de nuevo. Pendiente de «sí»/«hazlo».'
+    ),
+    'input_schema': {
+        'type': 'object', 'additionalProperties': False, 'required': ['empresa'],
+        'properties': {'empresa': {'type': 'string'}},
+    },
+}
 WRITE_TOOLS = {
     'proponer_accion', 'arrancar_trabajo', 'asignar_tarea', 'arrancar_trabajador',
-    'responder_chat_tienda', 'lanzar_mejora',
+    'responder_chat_tienda', 'lanzar_mejora', 'limpiar_oficina',
 }
 # Escritura/propuesta (monitorear_bd va en TOOLS: solo lectura).
-ACTION_TOOLS_LIST = [ACTION_TOOL, START_TOOL, ASSIGN_TOOL, WORKER_TOOL, REPLY_TOOL, IMPROVE_TOOL]
+ACTION_TOOLS_LIST = [ACTION_TOOL, START_TOOL, ASSIGN_TOOL, WORKER_TOOL, REPLY_TOOL, IMPROVE_TOOL, RESET_TOOL]
 ACTIONS = ('agente', 'reintentar', 'descartar', 'responder', 'fecha', 'olvidar', 'recordar')   # las de una empresa sin lista propia
 ACTION_FIELDS = ('activo', 'ref', 'buscar', 'mensaje', 'usuario', 'fecha')
 CONFIRM_SECONDS = 120
@@ -168,6 +180,11 @@ YES = {'si', 'si hazlo', 'hazlo', 'confirmo', 'si confirmo', 'adelante', 'si ade
 ENCARGO_RE = re.compile(r'(encargo|oficina|tarea|seguimiento|chats?|plantillas?|asign\w*|trabajador\w*|pon(?:er)? a trabajar)', re.I)
 BD_RE = re.compile(r'(base de datos|\bbd\b|mysql|problemas? de (la )?base|diagnosti\w+|fallos? (de |en )?(la )?(tienda|bd|base))', re.I)
 CHAT_RE = re.compile(r'(responde(?:r)? (el |al )?chat|escribir (al |a (un |la )?cliente)|contesta(?:r)? (al )?cliente)', re.I)
+RESET_RE = re.compile(
+    r'(borra(?:r)? (todas )?las tareas|limpia(?:r)? (la )?oficina|empezar de nuevo|empieza de nuevo|'
+    r'reset(?:ear)? (la )?oficina|cancela(?:r)? (todas )?las tareas|limpiar tareas|vaciar tareas)',
+    re.I,
+)
 
 
 def _plain_said(text: str) -> str:
@@ -213,6 +230,8 @@ def _wants_start(text: str) -> bool:
     if CHAT_RE.search(said) or BD_RE.search(said):
         return True
     if re.search(r'\b(trabajadores?|agentes?) (a )?trabajar\b', said):
+        return True
+    if RESET_RE.search(said) or RESET_RE.search(text or ''):
         return True
     return False
 
@@ -648,6 +667,8 @@ class Chat:
             kind = p.get('kind') or 'portal'
             if kind == 'office_spawn':
                 reply = self._run_office_spawn(p)
+            elif kind == 'office_reset':
+                reply = self._run_office_reset(p)
             elif kind == 'store_improve':
                 reply = self._run_store_improve(p)
             else:
@@ -660,6 +681,21 @@ class Chat:
                     reply = '⚠️ No se ha hecho. ' + result['resumen']
             self.history += [(now, 'user', text), (now, 'assistant', reply)]
             return reply
+
+    def _run_office_reset(self, p):
+        try:
+            from app import eliot_office_spawn as spawn
+            result = spawn.reset_office_tasks(p['org'])
+        except Exception:
+            return '⚠️ No pude limpiar las tareas. Prueba otra vez en un momento.'
+        if result.get('reason') == 'no_db':
+            return '⚠️ No hay conexión admin a la base para limpiar la oficina.'
+        if result.get('reason'):
+            return f"⚠️ Limpieza incompleta ({result.get('reason')})."
+        n = int(result.get('cancelled') or 0)
+        idle = int(result.get('workers_idle') or 0)
+        return (f"✅ Oficina limpia: {n} tarea(s) cancelada(s), {idle} trabajador(es) a idle. "
+                "Ya puedes pedir mejoras o encargos de nuevo.")
 
     def _run_office_spawn(self, p):
         try:
@@ -872,7 +908,24 @@ class Chat:
             return self._propose_start({
                 'empresa': args.get('empresa'), 'tipo': 'mejora_tienda', 'detalle': args.get('detalle'),
             }, feeds, now)
+        if name == 'limpiar_oficina':
+            return self._propose_office_reset(args, feeds, now)
         return {'error': 'Acción desconocida.'}
+
+    def _propose_office_reset(self, args, feeds, now):
+        org, e = self._resolve_empresa(args.get('empresa'), feeds)
+        if e is None or not org:
+            return {'error': 'Empresa no encontrada o sin acceso.'}
+        resumen = (
+            f'Voy a cancelar las tareas abiertas de «{e["company"]}» (pending/running/failed/etc.), '
+            'quitar los avisos «Te necesita» y dejar a los trabajadores en idle para empezar de nuevo. '
+            'No borro el historial: quedan como canceladas.'
+        )
+        self.pending = {
+            'kind': 'office_reset', 'org': org, 'company': e['company'],
+            'resumen': resumen, 'until': now + CONFIRM_SECONDS,
+        }
+        return {'ok': True, 'resumen': resumen}
 
     def arm_start(self, text, company_hint=None):
         """Arranque determinista (sin LLM) cuando el jefe dice hazlo/aplica/asigna/…"""
@@ -894,6 +947,21 @@ class Chat:
         now = self.now()
         plain = _plain_said(text)
         raw = (text or '').strip()
+        # Limpiar oficina / salir del bucle de tareas.
+        if RESET_RE.search(plain) or RESET_RE.search(raw):
+            org, e = self._resolve_empresa(empresa, feeds)
+            if e is None or not org:
+                return 'Jefe, no tengo la empresa para limpiar las tareas.'
+            resumen = (
+                f'Voy a cancelar las tareas abiertas de «{e["company"]}» (pending/running/failed/etc.), '
+                'quitar los avisos «Te necesita» y dejar a los trabajadores en idle para empezar de nuevo. '
+                'No borro el historial: quedan como canceladas.'
+            )
+            self.pending = {
+                'kind': 'office_reset', 'org': org, 'company': e['company'],
+                'resumen': resumen, 'until': now + CONFIRM_SECONDS,
+            }
+            return f"{resumen}\n\n¿Lo hago? Responde sí o hazlo."
         # Responder chat: sin mensaje concreto no se puede armar; pedir datos.
         if CHAT_RE.search(plain) and not re.search(r'mejora|asign|trabajador|hazlo|aplic', plain):
             return ('Jefe, para responder un chat dime a quién (nombre, teléfono o pedido) y el mensaje. '

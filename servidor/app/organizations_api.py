@@ -648,6 +648,54 @@ def owner_change_task_status(
     except (psycopg.Error, OSError, RuntimeError):
         raise HTTPException(status_code=503, detail="Task status service unavailable") from None
 
+
+@router.post("/organizations/{organization_id}/tasks/reset")
+def organization_tasks_reset(
+    organization_id: UUID,
+    authorization: str | None = Header(default=None),
+):
+    """Cancela tareas abiertas y deja workers idle — salir de bucles / empezar limpio."""
+    subject = verified_identity(authorization)
+    token = authorization[7:].strip()
+    try:
+        key = jwks_client().get_signing_key_from_jwt(token).key
+        claims = jwt.decode(
+            token, key, algorithms=["RS256"], audience=os.environ["ELIOT_OIDC_AUDIENCE"],
+            issuer=os.environ["ELIOT_OIDC_ISSUER"],
+            options={"require": ["exp", "iat", "sub", "iss", "aud"]}, leeway=20,
+        )
+        if "create:tasks" not in str(claims.get("scope", "")).split():
+            raise HTTPException(status_code=403, detail="Missing create:tasks permission")
+    except jwt.PyJWTError:
+        raise HTTPException(status_code=401, detail="Invalid credentials") from None
+    # Ownership check (same pattern as task list).
+    try:
+        with psycopg.connect(**db_params()) as conn:
+            with conn.transaction():
+                with conn.cursor() as cur:
+                    cur.execute("SELECT set_config('app.verified_subject', %s, true)", (subject,))
+                    cur.execute(
+                        "SELECT 1 FROM eliot.my_tasks(%s) LIMIT 1",
+                        (organization_id,),
+                    )
+                    cur.fetchone()
+    except (psycopg.Error, OSError, RuntimeError):
+        raise HTTPException(status_code=503, detail="Task service unavailable") from None
+    try:
+        from app import eliot_office_spawn as spawn
+        result = spawn.reset_office_tasks(organization_id)
+    except Exception:
+        raise HTTPException(status_code=503, detail="Office reset unavailable") from None
+    if result.get("reason") == "no_db":
+        raise HTTPException(status_code=503, detail="Admin DB unavailable for reset")
+    if result.get("reason"):
+        raise HTTPException(status_code=503, detail=f"Office reset failed: {result['reason']}")
+    return {
+        "cancelled": int(result.get("cancelled") or 0),
+        "workers_idle": int(result.get("workers_idle") or 0),
+        "status": "ok",
+    }
+
 @router.get("/organizations/{organization_id}/activity")
 def organization_activity(
     organization_id: UUID,

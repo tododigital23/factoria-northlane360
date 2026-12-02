@@ -63,6 +63,25 @@ def test_cancel_failed_tras_aviso():
     assert n == 2
 
 
+def test_reset_office_tasks_cancela_y_idle():
+    conn = MagicMock()
+    conn.__enter__ = MagicMock(return_value=conn)
+    conn.__exit__ = MagicMock(return_value=False)
+    cancelled = [("t1",), ("t2",), ("t3",)]
+    idle = [("w1",)]
+    conn.execute.return_value.fetchall.side_effect = [cancelled, idle]
+    with patch.object(spawn, "_admin", return_value=conn):
+        out = spawn.reset_office_tasks(uuid4())
+    assert out["cancelled"] == 3 and out["workers_idle"] == 1 and out["reason"] is None
+    assert conn.execute.call_count >= 2
+
+
+def test_reset_office_sin_db():
+    with patch.object(spawn, "_admin", return_value=None):
+        out = spawn.reset_office_tasks(uuid4())
+    assert out["reason"] == "no_db" and out["cancelled"] == 0
+
+
 def test_record_applied_complete_sin_analisis():
     org = uuid4()
     worker = str(uuid4())

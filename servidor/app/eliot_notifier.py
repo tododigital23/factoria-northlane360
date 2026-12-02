@@ -487,10 +487,12 @@ def respond(notifier, text, chat=None):
         if said and said.split()[0] not in FIXED:
             notifier.improve_pending = None
             note = 'He cancelado la mejora pendiente: no he hecho nada.\n\n'
-    # «hazlo» / «aplica» / «mejora» sin propuesta previa: armar arranque sin depender del modelo.
-    if chat is not None and getattr(chat, 'actions', False) and note == '':
+    # «hazlo» / «aplica» / «limpia oficina» sin propuesta previa: armar sin depender del modelo.
+    # Tras cancelar un pending, sí dejamos armar «borra las tareas / empezar de nuevo».
+    if chat is not None and getattr(chat, 'actions', False):
         from app import eliot_freddy_chat as fc
-        if fc._wants_start(text):
+        wants_reset = bool(fc.RESET_RE.search(_plain(text) or '') or fc.RESET_RE.search(text or ''))
+        if (note == '' or wants_reset) and fc._wants_start(text):
             armed = chat.arm_start(text)
             if armed:
                 chat.history += [(chat.now(), 'user', text[:1000]), (chat.now(), 'assistant', armed)]
