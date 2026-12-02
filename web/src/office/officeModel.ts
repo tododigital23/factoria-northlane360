@@ -15,14 +15,16 @@ export type AgentStatus="working"|"waiting"|"available"|"inactive";
 export const STATUS_LABEL:Record<AgentStatus,string>={working:"Trabajando",waiting:"En espera",available:"Disponible",inactive:"Inactivo"};
 
 const WORKING_PHASES=new Set(["queued","preparing","reading","analyzing"]);
-const WAITING_PHASES=new Set(["awaiting_review","attention","blocked"]);
+/** Espera real del propietario: bloqueado o atención. awaiting_review = borrador listo (opcional). */
+const WAITING_PHASES=new Set(["attention","blocked"]);
 const OPEN_TASK=new Set(["pending","queued","running","blocked"]);
+const REVIEW_READY=new Set(["awaiting_review"]);
 
 /** Progreso según la fase REAL del trabajo documental (queued→claimed→source_verified→provider_started→completado). */
 export const PHASE_PROGRESS:Record<string,number>={queued:20,preparing:40,reading:60,analyzing:80,awaiting_review:100};
 export const PHASE_STEP:Record<string,string>={
  queued:"Trabajo en cola",preparing:"Preparando el documento",reading:"Fuente verificada",analyzing:"Análisis en curso",
- awaiting_review:"Informe listo · pendiente de tu revisión",attention:"Requiere tu atención",blocked:"Bloqueado",unconfirmed:"Sin ejecución confirmada",
+ awaiting_review:"Informe listo · puedes abrirlo cuando quieras",attention:"Requiere tu atención",blocked:"Bloqueado",unconfirmed:"Sin ejecución confirmada",
  available:"Sin tarea en curso",inactive:"Agente inactivo"};
 
 export function phaseProgress(phase:string):number{return PHASE_PROGRESS[phase]??0;}
@@ -30,6 +32,8 @@ export function phaseProgress(phase:string):number{return PHASE_PROGRESS[phase]?
 export function agentStatus(w:Pick<OverviewWorker,"phase"|"recorded_state">,openTasks=0):AgentStatus{
  if(w.recorded_state==="inactive"||w.phase==="inactive")return "inactive";
  if(WORKING_PHASES.has(w.phase))return "working";
+ // Borrador listo: el agente ya terminó; no «espera» al jefe ni levanta la mano.
+ if(REVIEW_READY.has(w.phase))return "available";
  if(WAITING_PHASES.has(w.phase)||openTasks>0)return "waiting";
  return "available";
 }
@@ -49,9 +53,9 @@ export function lastTaskByWorker(tasks:OfficeTask[],requests:TaskRequest[]):Map<
  return m;
 }
 
-/** Algo de ese agente que espera al propietario: una tarea bloqueada, un informe por revisar o un aviso de atención. */
-export type Need={id:string;title:string;kind:"blocked"|"review"|"attention"};
-export const NEED_LABEL:Record<Need["kind"],string>={blocked:"Bloqueada: no puede seguir sin ti",review:"Borrador ya hecho · pending = por revisar (no es un error)",attention:"Necesita tu atención"};
+/** Solo bloqueos / atención real. Un borrador listo (awaiting_review) NO es «Te necesita». */
+export type Need={id:string;title:string;kind:"blocked"|"attention"};
+export const NEED_LABEL:Record<Need["kind"],string>={blocked:"Bloqueada: no puede seguir sin ti",attention:"Necesita tu atención"};
 /** Departamento que la empresa todavía no tiene (capacidad sin elegir): se enseña como agente «por crear». */
 export type GhostSeat={capability:string;department:string;label:string};
 export const GHOST="ghost:";
@@ -80,15 +84,16 @@ export function buildAgents(workers:OverviewWorker[],departments:OfficeDepartmen
   const mine=open.get(w.id)??[],status=agentStatus(w,mine.length),req=openRequests.get(w.id);
   let headline:string,step:string,activity:string;
   if(status==="working"){headline=w.task_title??"Trabajo en curso";step=PHASE_STEP[w.phase];activity=PHASE_STEP[w.phase];}
+  else if(REVIEW_READY.has(w.phase)){headline=w.task_title??PHASE_STEP.awaiting_review;step=PHASE_STEP.awaiting_review;activity="Informe listo";}
   else if(WAITING_PHASES.has(w.phase)){headline=w.task_title??PHASE_STEP[w.phase];step=PHASE_STEP[w.phase];activity=PHASE_STEP[w.phase];}
   else if(req||mine.length){headline=req?.title??mine[0].title;step=status==="inactive"?"Pendiente hasta que actives al agente":"Encargo asignado · abre Tareas para ver el borrador o arrancar el análisis";activity=status==="inactive"?"Inactivo · encargo pendiente":"Encargo asignado";}
   else if(status==="inactive"){headline="Agente inactivo";step="Actívalo desde Trabajadores IA para que reciba trabajo";activity="Inactivo";}
   else {headline="Listo para su próxima tarea";step="Puedes pedirle una tarea cuando quieras";activity="Sin tarea en curso";}
   const needs:Need[]=mine.filter(x=>x.status==="blocked").map(x=>({id:x.id,title:x.title,kind:"blocked" as const}));
-  if((w.phase==="awaiting_review"||w.phase==="attention")&&!needs.some(n=>n.id===w.task_id))needs.unshift({id:w.task_id??w.id+":"+w.phase,title:w.task_title??PHASE_STEP[w.phase],kind:w.phase==="awaiting_review"?"review":"attention"});
+  if(w.phase==="attention"&&!needs.some(n=>n.id===w.task_id))needs.unshift({id:w.task_id??w.id+":attention",title:w.task_title??PHASE_STEP.attention,kind:"attention"});
   else if(w.phase==="blocked"&&!needs.length)needs.push({id:w.task_id??w.id+":blocked",title:w.task_title??PHASE_STEP.blocked,kind:"blocked"});
   return {id:w.id,name:w.name,person:roles.get(w.id)?.name,specialty:w.specialty,departmentId:w.department_id,departmentName:names.get(w.department_id)??"Departamento",status,phase:w.phase,
-   progress:status==="working"||WAITING_PHASES.has(w.phase)?phaseProgress(w.phase):0,headline,step,activity,lastAssignedAt:last.get(w.id)?.created_at??null,motionActive:motion(w),needs};
+   progress:status==="working"||WAITING_PHASES.has(w.phase)||REVIEW_READY.has(w.phase)?phaseProgress(w.phase):0,headline,step,activity,lastAssignedAt:last.get(w.id)?.created_at??null,motionActive:motion(w),needs};
  });
 }
 

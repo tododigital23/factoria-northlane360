@@ -8,20 +8,20 @@ export function bubbleLine(a:Agent):string{
  if(a.ghost)return "Este puesto está libre. "+a.step+".";
  if(a.needs.length){
   const n=a.needs[0];
-  if(a.needs.length===1&&n.kind==="review")
-   return "Borrador listo de «"+n.title+"». El análisis ya está hecho; ábrelo en Tareas cuando quieras (pending = por revisar, no es un fallo).";
   if(a.needs.length===1)return "Te necesito para seguir con «"+n.title+"».";
-  return "Tengo "+a.needs.length+" cosas: alguna revisión de borrador o atención tuya.";
+  return "Tengo "+a.needs.length+" cosas que sí requieren tu decisión (bloqueo o atención).";
  }
+ if(a.phase==="awaiting_review")
+  return "Ya terminé «"+a.headline+"». El borrador está listo en Tareas cuando quieras mirarlo; no hace falta que vengas ahora.";
  if(a.status==="working")return "Estoy con «"+a.headline+"». "+a.step+".";
  if(a.status==="inactive")return "Estoy en la Oficina de Empleo, esperando a que me actives. En cuanto lo hagas, voy a mi mesa y puedo recibir trabajo.";
- if(a.status==="waiting"&&(a.phase==="awaiting_review"||a.phase==="attention"))return "Tengo «"+a.headline+"» listo: "+a.step+".";
+ if(a.status==="waiting"&&a.phase==="attention")return "Tengo «"+a.headline+"» listo: "+a.step+".";
  if(a.status==="waiting")return "Tengo «"+a.headline+"» asignado. Ábrelo en Tareas: ahí se ve el borrador o el análisis.";
  return "Hola. Estoy libre: ¿qué necesitas?";
 }
 /** Bocadillo que sale del agente al pulsar su mesa: como si hablaras con él, con las acciones a mano. */
 export function AgentBubble({agent:a,onActivate,activating,canRequest,requestsAvailable,onRequest,onChat,onOpenModule,onSeeNeed,onCreate,onClose}:Props){
- const hasAssignedWork=a.status==="waiting"||a.status==="working"||a.needs.length>0;
+ const hasAssignedWork=a.status==="waiting"||a.status==="working"||a.needs.length>0||a.phase==="awaiting_review";
  return <div className={"agent-bubble"+(a.ghost?" ghost":"")} role="dialog" aria-label={(a.ghost?"Puesto libre: ":"Hablando con ")+a.name}>
   <button type="button" className="bubble-close" aria-label="Cerrar y volver a toda la oficina" onClick={onClose}>×</button>
   <header><AgentAvatar agent={{...a,needs:[]}} size={40}/><div><strong>{a.person??a.name}</strong><small>{a.ghost?a.departmentName:a.person?a.name:(a.specialty||a.departmentName)}</small></div></header>

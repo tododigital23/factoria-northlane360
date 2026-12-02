@@ -148,9 +148,10 @@ it("modelo: cada agente sabe en qué necesita al propietario, y la cara es siemp
  const tasks=[{id:"t1",department_id:w.department_id,assignee_worker_id:w.id,title:"Bloqueada A",status:"blocked",created_at:"2026-11-01T10:00:00Z"},{id:"t2",department_id:w.department_id,assignee_worker_id:w.id,title:"Normal",status:"pending",created_at:"2026-11-01T10:00:00Z"}];
  const agents=buildAgents([{...w,phase:"available",task_id:null,task_title:null},{...w2,phase:"awaiting_review",task_id:"t9",task_title:"Informe de octubre"}],o.departments,tasks,[]);
  expect(agents[0].needs).toEqual([{id:"t1",title:"Bloqueada A",kind:"blocked"}]);
- expect(agents[1].needs).toEqual([{id:"t9",title:"Informe de octubre",kind:"review"}]);
+ expect(agents[1].needs).toEqual([]);
+ expect(agents[1]).toMatchObject({status:"available",phase:"awaiting_review",activity:"Informe listo"});
  const all=[...agents,...ghostAgents([{capability:"monitoring",department:"Monitorización y Fallos",label:"Fallos"}])];
- expect(needsCount(all)).toBe(2);expect(inbox(all).map(x=>x.need.id)).toEqual(["t1","t9"]);
+ expect(needsCount(all)).toBe(1);expect(inbox(all).map(x=>x.need.id)).toEqual(["t1"]);
  expect(all[2]).toMatchObject({id:"ghost:monitoring",ghost:true,name:"Agente de Fallos",needs:[]});
  expect(faceOf("abc")).toEqual(faceOf("abc"));expect([greeting(8),greeting(15),greeting(23)]).toEqual(["Buenos días","Buenas tardes","Buenas noches"]);
 });

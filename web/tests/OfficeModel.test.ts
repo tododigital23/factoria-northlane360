@@ -12,7 +12,7 @@ describe("estado del agente y progreso por fase real",()=>{
   expect(phaseProgress("queued")).toBe(20);expect(phaseProgress("preparing")).toBe(40);expect(phaseProgress("reading")).toBe(60);
   expect(phaseProgress("analyzing")).toBe(80);expect(phaseProgress("awaiting_review")).toBe(100);expect(phaseProgress("available")).toBe(0);expect(phaseProgress("inventada")).toBe(0);
  });
- it.each([["queued","working"],["preparing","working"],["reading","working"],["analyzing","working"],["awaiting_review","waiting"],["attention","waiting"],["blocked","waiting"],["available","available"],["unconfirmed","available"],["inactive","inactive"]])("fase %s → %s",(phase,status)=>{
+ it.each([["queued","working"],["preparing","working"],["reading","working"],["analyzing","working"],["awaiting_review","available"],["attention","waiting"],["blocked","waiting"],["available","available"],["unconfirmed","available"],["inactive","inactive"]])("fase %s → %s",(phase,status)=>{
   expect(agentStatus({phase,recorded_state:"idle"})).toBe(status);
  });
  it("inactivo prevalece y las tareas abiertas ponen al agente en espera",()=>{
@@ -48,7 +48,8 @@ describe("filtros y búsqueda del equipo",()=>{
  it("filtra por Activos, En espera e Inactivos",()=>{
   expect(filterAgents(agents,"all","").map(a=>a.id)).toEqual(["a","b","c","d"]);
   expect(filterAgents(agents,"active","").map(a=>a.id)).toEqual(["a"]);
-  expect(filterAgents(agents,"waiting","").map(a=>a.id)).toEqual(["d"]);
+  expect(filterAgents(agents,"waiting","").map(a=>a.id)).toEqual([]);
+  expect(filterAgents(agents,"all","").find(a=>a.id==="d")?.status).toBe("available");
   expect(filterAgents(agents,"inactive","").map(a=>a.id)).toEqual(["c"]);
  });
  it("busca sin distinguir mayúsculas ni tildes en nombre, especialidad y departamento",()=>{

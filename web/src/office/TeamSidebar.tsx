@@ -56,7 +56,10 @@ export function AgentAvatar({agent,size=40}:{agent:Pick<Agent,"id"|"name"|"statu
   {n>0&&<b className="need-badge">{n>99?"99+":n}</b>}
  </span>;
 }
-export function StatusText({agent}:{agent:Pick<Agent,"status">}){return <span className={"agent-status st-"+agent.status}><i aria-hidden="true"/>{STATUS_LABEL[agent.status]}</span>;}
+export function StatusText({agent}:{agent:Pick<Agent,"status"|"phase"|"activity">}){
+ const label=agent.phase==="awaiting_review"?"Informe listo":STATUS_LABEL[agent.status];
+ return <span className={"agent-status st-"+(agent.phase==="awaiting_review"?"available":agent.status)}><i aria-hidden="true"/>{label}</span>;
+}
 
 type Props={agents:Agent[];ownerName:string;selectedId:string|null;filter:TeamFilter;query:string;onFilter:(f:TeamFilter)=>void;onQuery:(q:string)=>void;onSelect:(id:string)=>void};
 export function TeamSidebar({agents,ownerName,selectedId,filter,query,onFilter,onQuery,onSelect}:Props){
