@@ -9,7 +9,7 @@ import {AgentAvatar} from "./TeamSidebar";
 type Props={organizationId:string;agent:Agent;available:boolean;canRequest:boolean;token:TokenGetter;onClose:()=>void;onCreated:(ack:RequestAck)=>void};
 export const REQUEST_MIN=10,REQUEST_MAX=2000,DELIVERABLE_MAX=300;
 const ERRORS={
- network:"No se pudo confirmar el envío. Pulsa de nuevo: se reenviará el mismo encargo y no se duplicará.",
+ network:"La red se cortó al confirmar. Si el encargo ya salió en Tareas, puedes cerrar; si no, pulsa de nuevo (no se duplicará).",
  conflict:"Este agente no puede recibir encargos ahora mismo. Revisa su estado o elige otro agente.",
  forbidden:"Solo el propietario de la empresa puede pedir tareas a sus agentes.",
  invalid:"El servidor no ha aceptado el texto. Revisa la longitud y vuelve a intentarlo.",
@@ -46,7 +46,7 @@ export function RequestTaskModal({organizationId,agent,available,canRequest,toke
      <p><strong>{done.title}</strong></p>
      <p>{done.replayed?"Ya estaba registrado: no se ha duplicado. ":""}
       {done.execution_started
-       ?`${agent.name} ya está generando el borrador. Síguelo en Tareas (monitoreo).`
+       ?`${agent.name} está generando el borrador en segundo plano. Síguelo en Tareas.`
        :done.auto_reason==="executor_disabled"||done.auto_reason==="on_break"
         ?`La tarea quedó para ${agent.name}. El borrador automático no arrancó (${done.auto_reason==="on_break"?"modo descanso":"motor IA apagado"}). Revísalo en Tareas.`
         :`La tarea quedó para ${agent.name}. Revisa el estado en Tareas.`}</p>
@@ -66,6 +66,7 @@ export function RequestTaskModal({organizationId,agent,available,canRequest,toke
    {length>0&&length<REQUEST_MIN&&<p className="request-hint">Escribe al menos {REQUEST_MIN} caracteres.</p>}
    {error&&<p className="request-error" role="alert">{ERRORS[error]}</p>}
    <button type="button" className="office-primary wide" disabled={disabled} onClick={()=>void submit()}>{busy?"Asignando…":`Asignar a ${agent.name} →`}</button>
+   {error==="network"&&<button type="button" className="office-secondary wide" onClick={onClose}>Cerrar y mirar en Tareas</button>}
    </>}
   </div>
  </div>;

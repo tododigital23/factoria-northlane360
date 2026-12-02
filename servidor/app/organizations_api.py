@@ -574,7 +574,7 @@ def create_organization_task(organization_id: UUID, body: TaskCreateRequest, aut
         if body.assignee_worker_id is not None:
             try:
                 from app import eliot_auto_analysis as auto_analysis
-                auto=auto_analysis.start_for_owner_task(
+                auto=auto_analysis.start_for_owner_task_async(
                     organization_id,task_id,body.assignee_worker_id,subject)
             except Exception:
                 print("organizations: auto analysis falló tras create task",flush=True)
@@ -988,11 +988,11 @@ def owner_assign_task(
                       (organization_id,task_id,body.worker_id,body.request_key))
                     assigned=cur.fetchone()[0]
         auto={"execution_started":False,"run_status":None,"run_id":None,"reason":None}
-        # Misma regla que «Pedir una tarea»: al asignar a un trabajador, arranca el borrador.
+        # Misma regla que «Pedir una tarea»: al asignar, encola el borrador sin bloquear la respuesta.
         if assigned is not None:
             try:
                 from app import eliot_auto_analysis as auto_analysis
-                auto=auto_analysis.start_for_owner_task(
+                auto=auto_analysis.start_for_owner_task_async(
                     organization_id,task_id,assigned,subject)
             except Exception:
                 print("organizations: auto analysis falló tras assign",flush=True)

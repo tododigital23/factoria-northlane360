@@ -35,7 +35,7 @@ def test_request_exact_args_and_strict_result():
  cur.reset_mock();cur.fetchone.side_effect=READY+[(ok(secret='x'),)]
  auto={'execution_started':False,'run_status':None,'run_id':None,'reason':'executor_disabled'}
  with patch.object(api,'_owner',return_value='verified') as auth,patch.object(api,'_cursor',cursor),\
-      patch('app.eliot_auto_analysis.start_for_owner_task',return_value=auto) as start:
+      patch('app.eliot_auto_analysis.start_for_owner_task_async',return_value=auto) as start:
   r=client.post(url,json=body)
  assert r.status_code==201,r.text
  auth.assert_called_once_with(ORG,None,write=True)
@@ -45,16 +45,16 @@ def test_request_exact_args_and_strict_result():
 
 def test_request_auto_starts_analysis_when_motor_on():
  cur.reset_mock();cur.fetchone.side_effect=READY+[(ok(),)]
- auto={'execution_started':True,'run_status':'completed','run_id':str(uuid4()),'reason':None}
+ auto={'execution_started':True,'run_status':'queued','run_id':None,'reason':None}
  with patch.object(api,'_owner',return_value='verified'),patch.object(api,'_cursor',cursor),\
-      patch('app.eliot_auto_analysis.start_for_owner_task',return_value=auto):
+      patch('app.eliot_auto_analysis.start_for_owner_task_async',return_value=auto):
   r=client.post(url,json=body)
- assert r.status_code==201 and r.json()['execution_started'] is True and r.json()['run_status']=='completed'
+ assert r.status_code==201 and r.json()['execution_started'] is True and r.json()['run_status']=='queued'
 
 def test_replay_does_not_auto_start_again():
  cur.reset_mock();cur.fetchone.side_effect=READY+[(ok(replayed=True),)]
  with patch.object(api,'_owner',return_value='verified'),patch.object(api,'_cursor',cursor),\
-      patch('app.eliot_auto_analysis.start_for_owner_task') as start:
+      patch('app.eliot_auto_analysis.start_for_owner_task_async') as start:
   r=client.post(url,json=body)
  assert r.status_code==201 and r.json()['execution_started'] is False and r.json()['auto_reason']=='replayed'
  start.assert_not_called()
@@ -62,7 +62,7 @@ def test_replay_does_not_auto_start_again():
 def test_blank_deliverable_becomes_null():
  cur.reset_mock();cur.fetchone.side_effect=READY+[(ok(),)]
  with patch.object(api,'_owner',return_value='verified'),patch.object(api,'_cursor',cursor),\
-      patch('app.eliot_auto_analysis.start_for_owner_task',return_value={'execution_started':False,'run_status':None,'run_id':None,'reason':'executor_disabled'}):
+      patch('app.eliot_auto_analysis.start_for_owner_task_async',return_value={'execution_started':False,'run_status':None,'run_id':None,'reason':'executor_disabled'}):
   client.post(url,json={**body,'deliverable':'   '})
  assert cur.execute.call_args.args[1][3] is None
 
@@ -70,7 +70,7 @@ def test_blank_deliverable_becomes_null():
 def test_inconsistent_result_is_unconfirmed(bad):
  cur.reset_mock();cur.fetchone.side_effect=READY+[(bad,)]
  with patch.object(api,'_owner',return_value='verified'),patch.object(api,'_cursor',cursor),\
-      patch('app.eliot_auto_analysis.start_for_owner_task') as start:
+      patch('app.eliot_auto_analysis.start_for_owner_task_async') as start:
   assert client.post(url,json=body).status_code==503
  start.assert_not_called()
 

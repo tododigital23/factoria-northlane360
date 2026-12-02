@@ -377,12 +377,12 @@ def request_agent_task(organization_id:UUID,worker_id:UUID,body:AgentRequest,aut
    if (r.get('worker_id')!=str(worker_id) or r.get('status')!='pending' or r.get('execution_started') is not False
      or not isinstance(title,str) or not 3<=len(title)<=200 or type(replayed) is not bool):raise ValueError
   except (ValueError,KeyError,TypeError,AttributeError):raise HTTPException(503,'Request unconfirmed') from None
- # El dueño ya autorizó al asignar: borrador automático (si el motor está on). Un replay no vuelve a gastar.
+ # El dueño ya autorizó: encolar borrador en segundo plano (no bloquear el 201 / el modal).
  auto={'execution_started':False,'run_status':None,'run_id':None,'reason':'replayed' if replayed else None}
  if not replayed:
   try:
    from app import eliot_auto_analysis as auto_analysis
-   auto=auto_analysis.start_for_owner_task(organization_id,task,worker_id,subject)
+   auto=auto_analysis.start_for_owner_task_async(organization_id,task,worker_id,subject)
   except Exception:
    print('holding: auto analysis falló tras el encargo',flush=True)
    auto={'execution_started':False,'run_status':None,'run_id':None,'reason':'auto_failed'}

@@ -2,9 +2,13 @@
 
 No abre GitHub ni el motor documental. Si el ejecutor OpenAI está apagado pero Freddy
 tiene Anthropic (acciones on), genera el borrador igual para que el «sí» trabaje de verdad.
+
+El arranque HTTP debe responder enseguida: el LLM va en segundo plano
+(start_for_owner_task_async) para que el modal no se quede colgado.
 """
 from __future__ import annotations
 
+import threading
 from uuid import UUID, uuid4
 
 from app import organizations_api as orgs
@@ -35,6 +39,23 @@ def explain_reason(code: str | None) -> str:
     if not code:
         return ""
     return REASON_ES.get(str(code), str(code))
+
+
+def start_for_owner_task_async(organization_id, task_id, worker_id, subject: str) -> dict:
+    """Encola el borrador en un hilo: la respuesta HTTP no espera al LLM.
+
+    Devuelve un acuse inmediato (execution_started=True, run_status='queued').
+    """
+    org, task, worker = str(organization_id), str(task_id), str(worker_id)
+
+    def _run():
+        try:
+            start_for_owner_task(org, task, worker, subject)
+        except Exception as exc:
+            print("auto_analysis async FALLÓ:", type(exc).__name__, str(exc)[:120], flush=True)
+
+    threading.Thread(target=_run, daemon=True, name="eliot-auto-analysis").start()
+    return {"execution_started": True, "run_status": "queued", "run_id": None, "reason": None}
 
 
 def start_for_owner_task(organization_id, task_id, worker_id, subject: str) -> dict:

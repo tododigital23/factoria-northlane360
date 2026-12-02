@@ -48,7 +48,8 @@ it("sin resultado esperado envía deliverable null",async()=>{
 it("tras un error de red reintenta con la MISMA clave y al editar genera una clave nueva",async()=>{
  server.mockRejectedValueOnce(new TypeError("red"));server.mockRejectedValueOnce(new TypeError("red"));server.mockResolvedValueOnce(new Response(JSON.stringify(ack),{status:201}));
  view();fireEvent.change(area(),{target:{value:"Tres ideas de campaña"}});
- fireEvent.click(submit());await screen.findByRole("alert");expect(screen.getByRole("alert").textContent).toMatch(/no se duplicará/);
+ fireEvent.click(submit());await screen.findByRole("alert");expect(screen.getByRole("alert").textContent).toMatch(/no se duplicará|mirar en Tareas/);
+ expect(screen.getByRole("button",{name:/Cerrar y mirar en Tareas/})).toBeTruthy();
  fireEvent.click(submit());await waitFor(()=>expect(server).toHaveBeenCalledTimes(2));await screen.findByRole("alert");
  expect(body(1).request_key).toBe(body(0).request_key);
  fireEvent.change(area(),{target:{value:"Tres ideas de campaña para enero"}});fireEvent.click(submit());
@@ -66,7 +67,7 @@ it("503/404: deshabilita con nota neutral de actualización del servidor",async(
 it("acepta un acuse con borrador automático en marcha",async()=>{
  const started={...ack,execution_started:true,run_status:"completed",run_id:"11111111-1111-4111-8111-111111111111"};
  server.mockResolvedValue(new Response(JSON.stringify(started),{status:201}));view();fireEvent.change(area(),{target:{value:"Tres ideas de campaña"}});fireEvent.click(submit());
- await screen.findByText("Encargo en marcha");expect(created).toHaveBeenCalledWith(started);expect(screen.getByText(/ya está generando el borrador/)).toBeTruthy();
+ await screen.findByText("Encargo en marcha");expect(created).toHaveBeenCalledWith(started);expect(screen.getByText(/generando el borrador/)).toBeTruthy();
 });
 it("avisa de que con el agente inactivo la tarea queda pendiente",()=>{
  view({agent:{...agent,status:"inactive"}});expect(screen.getByText(/quedará pendiente hasta que lo actives/)).toBeTruthy();
