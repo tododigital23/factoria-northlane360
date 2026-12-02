@@ -2,10 +2,10 @@ import {useEffect,useMemo,useRef,useState} from 'react';
 import {useFrame,useThree} from '@react-three/fiber';
 import {SVGObject} from 'three/examples/jsm/renderers/SVGRenderer.js';
 import * as THREE from 'three';
-import {FREDDY_ATLAS,FREDDY_PLANE,freddyFrame,freddySoftwareSize} from './freddyProjection';
+import {FREDDY_PLANE,freddySoftwareSize} from './freddyProjection';
 import {createFreddySoftwareImage} from './freddySoftwareImage';
 const SOURCE='/freddy-reference.png';
-/** Eight photographic views projected in 3D, not a rigged human mesh. */
+/** Figura plana de Freddy en la oficina inmersiva (PNG completo, no atlas). */
 export function EliotHologram({animate,onSelect,speaking=false}:{animate:boolean;onSelect:()=>void;speaking?:boolean}){
  const {camera,gl,size}=useThree();
  const software=!!(gl as unknown as {officeSoftware?:boolean}).officeSoftware;
@@ -14,7 +14,7 @@ export function EliotHologram({animate,onSelect,speaking=false}:{animate:boolean
  const [texture,setTexture]=useState<THREE.Texture|null>(null);
  useEffect(()=>{
   if(software)return;let active=true;let owned:THREE.Texture|undefined;
-  new THREE.TextureLoader().load(SOURCE,t=>{owned=t;if(!active){t.dispose();return;}t.colorSpace=THREE.SRGBColorSpace;t.wrapS=t.wrapT=THREE.ClampToEdgeWrapping;t.repeat.set(.25,440/1024);setTexture(t);},undefined,()=>{});
+  new THREE.TextureLoader().load(SOURCE,t=>{owned=t;if(!active){t.dispose();return;}t.colorSpace=THREE.SRGBColorSpace;t.wrapS=t.wrapT=THREE.ClampToEdgeWrapping;t.repeat.set(1,1);t.offset.set(0,0);setTexture(t);},undefined,()=>{});
   return()=>{active=false;owned?.dispose();};
  },[software]);
  const svg=useMemo(()=>{
@@ -22,12 +22,8 @@ export function EliotHologram({animate,onSelect,speaking=false}:{animate:boolean
   return {object:new SVGObject(outer),image};
  },[software]);
  useFrame((_,delta)=>{
-  // Choose the supplied view nearest the camera, preserving the actual identity.
   const angle=Math.atan2(camera.position.x+5.2,camera.position.z+6);
-  const frame=freddyFrame(angle);
-  if(texture){texture.offset.set(frame.x/FREDDY_ATLAS.width,1-(frame.y+FREDDY_ATLAS.cropHeight)/FREDDY_ATLAS.height);}
   if(svg){
-   svg.image.setAttribute('x',String(-frame.x));svg.image.setAttribute('y',String(-frame.y));
    const center=new THREE.Vector3(-5.2,group.current?.position.y??1.88,-6);
    const projected=freddySoftwareSize(camera,center,size),node=svg.object.node;
    node.setAttribute('width',String(projected.width));node.setAttribute('height',String(projected.height));

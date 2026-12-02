@@ -14,7 +14,7 @@ export function createFreddySoftwareImage(source:string,onSelect:()=>void){
  matrix.setAttribute('type','matrix');matrix.setAttribute('values','1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  .333333 .333333 .333333 0 0');
  alpha.setAttribute('type','linear');alpha.setAttribute('slope',String(1/.055));alpha.setAttribute('intercept',String(-.015/.055));
  transfer.append(alpha);filter.append(matrix,transfer);defs.append(filter);
- image.setAttribute('href',source);image.setAttribute('width',String(FREDDY_ATLAS.width));image.setAttribute('height',String(FREDDY_ATLAS.height));image.setAttribute('filter',`url(#${id})`);
+ image.setAttribute('href',source);image.setAttribute('width',String(FREDDY_ATLAS.cellWidth));image.setAttribute('height',String(FREDDY_ATLAS.cropHeight));image.setAttribute('preserveAspectRatio','xMidYMid meet');image.setAttribute('filter',`url(#${id})`);
  outer.append(defs,image);outer.style.cursor='pointer';
  outer.addEventListener('pointerdown',event=>{event.stopPropagation();onSelect();});
  outer.addEventListener('click',event=>event.stopPropagation());

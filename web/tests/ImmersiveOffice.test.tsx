@@ -27,31 +27,29 @@ it('keeps Freddy proportional to the office when software camera distance and vi
  expect(smaller.width).toBeCloseTo(far.width/2);expect(smaller.height).toBeCloseTo(far.height/2);
  camera.lookAt(new THREE.Vector3(-5.2,1.88,30));expect(freddySoftwareSize(camera,center,{width:1000,height:500})).toEqual({width:0,height:0});
 });
-it('selects the eight original crops without angle captions or neighbouring views',()=>{
- for(let frame=0;frame<8;frame++){
-  const crop=freddyFrame(frame*Math.PI/4);expect(crop).toEqual({x:frame%4*384,y:frame<4?0:492});
-  expect(crop.x+384).toBeLessThanOrEqual(FREDDY_ATLAS.width);expect(crop.y+440).toBeLessThanOrEqual(FREDDY_ATLAS.height);
-  expect(freddyFrame(frame*Math.PI/4-2*Math.PI)).toEqual(crop);
- }
+it('usa un encuadre único (ya no hay atlas de 8 celdas)',()=>{
+ expect(freddyFrame(0)).toEqual({x:0,y:0});
+ expect(freddyFrame(Math.PI)).toEqual({x:0,y:0});
+ expect(FREDDY_ATLAS.cellWidth).toBe(384);expect(FREDDY_ATLAS.cropHeight).toBe(440);
 });
 it('changes the original portrait framing without starting audio or editing its source',()=>{
  const fetcher=vi.fn();vi.stubGlobal('fetch',fetcher);render(<EliotPortraitView speaking={false} listening={false} queued={false}/>);
- const image=screen.getByRole('img',{name:'Freddy de cintura hacia arriba'});expect(image.getAttribute('src')).toBe('/freddy-reference.png');
- fireEvent.click(screen.getByRole('button',{name:'Cuerpo entero'}));expect(screen.getByRole('img',{name:'Freddy de cuerpo entero'})).toBe(image);
- expect(image.getAttribute('src')).toBe('/freddy-reference.png');expect(fetcher).not.toHaveBeenCalled();
+ const image=screen.getByRole('img',{name:'Freddy de cintura hacia arriba'});expect(image.getAttribute('src')).toBe('/freddy-views/front.png');
+ fireEvent.click(screen.getByRole('button',{name:'Cuerpo entero'}));expect(screen.getByRole('img',{name:'Freddy de cuerpo entero'}).getAttribute('src')).toBe('/freddy-views/front.png');
+ expect(fetcher).not.toHaveBeenCalled();
 });
-it('turns through all eight original views and keeps the selected angle when framing changes',()=>{
+it('gira entre las cuatro vistas reales y conserva el ángulo al cambiar el encuadre',()=>{
  const fetcher=vi.fn();vi.stubGlobal('fetch',fetcher);render(<EliotPortraitView speaking={false} listening={false} queued={false}/>);
- const image=screen.getByRole('img');
- for(let step=1;step<=8;step++){
-  fireEvent.click(screen.getByRole('button',{name:'Girar Freddy 45 grados a la derecha'}));
-  const frame=step%8;expect(screen.getByText(`Vista ${frame*45}°`)).toBeTruthy();
-  expect(image.style.left).toBe(`${-(frame%4)*100}%`);expect(image.getAttribute('src')).toBe('/freddy-reference.png');
- }
- fireEvent.click(screen.getByRole('button',{name:'Girar Freddy 45 grados a la izquierda'}));expect(screen.getByText('Vista 315°')).toBeTruthy();
- expect(parseFloat(image.style.top)).toBeCloseTo(-492/235*100);
- fireEvent.click(screen.getByRole('button',{name:'Cuerpo entero'}));expect(screen.getByText('Vista 315°')).toBeTruthy();expect(parseFloat(image.style.top)).toBeCloseTo(-492/440*100);
- fireEvent.click(screen.getByRole('button',{name:'Vista frontal'}));expect(screen.getByText('Vista 0°')).toBeTruthy();expect(fetcher).not.toHaveBeenCalled();
+ const views=['/freddy-views/front.png','/freddy-views/left.png','/freddy-views/back.png','/freddy-views/right.png'];
+ // 0° front → 90° left (dos pasos de 45°)
+ fireEvent.click(screen.getByRole('button',{name:'Girar Freddy 45 grados a la derecha'}));
+ fireEvent.click(screen.getByRole('button',{name:'Girar Freddy 45 grados a la derecha'}));
+ expect(screen.getByText('Vista 90°')).toBeTruthy();
+ expect(screen.getByRole('img').getAttribute('src')).toBe(views[1]);
+ fireEvent.click(screen.getByRole('button',{name:'Cuerpo entero'}));expect(screen.getByText('Vista 90°')).toBeTruthy();
+ expect(screen.getByRole('img').getAttribute('src')).toBe(views[1]);
+ fireEvent.click(screen.getByRole('button',{name:'Vista frontal'}));expect(screen.getByText('Vista 0°')).toBeTruthy();
+ expect(screen.getByRole('img').getAttribute('src')).toBe(views[0]);expect(fetcher).not.toHaveBeenCalled();
 });
 it('reports an unavailable portrait without losing its controls or issuing a voice request',()=>{
  const fetcher=vi.fn();vi.stubGlobal('fetch',fetcher);render(<EliotPortraitView speaking={false} listening={false} queued={false}/>);

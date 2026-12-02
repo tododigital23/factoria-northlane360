@@ -1,12 +1,14 @@
-import {lazy,Suspense,useState} from 'react';
+import {lazy,Suspense,useEffect,useState} from 'react';
 import './EliotPortraitView.css';
-import {freddyFrame,FREDDY_ATLAS} from './freddyProjection';
+import {freddyViewSrc} from './freddyProjection';
 const FreddyModelPreview=lazy(()=>import('./FreddyModelPreview'));
-/** Display the original reference pixels; framing never changes face or clothes. */
+/** Retrato de Freddy: vistas sueltas (no atlas). Cuerpo entero o cintura arriba. */
 export function FreddyReference({waist=false,angle=0}:{waist?:boolean;angle?:number}){
- const frame=freddyFrame(angle*Math.PI/180),[failed,setFailed]=useState(false);
+ const src=freddyViewSrc(angle*Math.PI/180),[failed,setFailed]=useState(false);
+ useEffect(()=>{setFailed(false);},[src]);
  return <span className={'freddy-reference'+(waist?' freddy-waist':'')}>
-  {failed?<span className="freddy-image-error" role="status">No se ha podido cargar la imagen de Freddy.</span>:<img src="/freddy-reference.png" alt={waist?'Freddy de cintura hacia arriba':'Freddy de cuerpo entero'} draggable={false} onError={()=>setFailed(true)} style={{left:`-${frame.x/FREDDY_ATLAS.cellWidth*100}%`,top:`-${frame.y/(waist?235:FREDDY_ATLAS.cropHeight)*100}%`}}/>}
+  {failed?<span className="freddy-image-error" role="status">No se ha podido cargar la imagen de Freddy.</span>
+   :<img src={src} alt={waist?'Freddy de cintura hacia arriba':'Freddy de cuerpo entero'} draggable={false} onError={()=>setFailed(true)}/>}
  </span>;
 }
 export function EliotPortraitView({speaking,listening,queued}:{speaking:boolean;listening:boolean;queued:boolean}){
