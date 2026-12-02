@@ -365,7 +365,7 @@ def test_arrancar_encargo_oficina_con_si_o_hazlo():
         ch.ask('pon en marcha el seguimiento de chats')
         assert ch.pending and ch.pending['kind'] == 'office_spawn'
         assert 'arrancar_trabajo' in [t['name'] for t in c.peticiones[0]['tools']]
-        assert nt.respond(ch.notifier, 'hazlo', ch).startswith('✅ Oficina: encargo arrancado')
+        assert '✅ Oficina:' in nt.respond(ch.notifier, 'hazlo', ch) and 't-1' in ch.history[-1][2]
         assert spawn.call_args[0][:2] == (ORG, 'Seguimiento de chats abiertos y plantillas de atención')
         assert ch.pending is None
 

@@ -664,20 +664,31 @@ class Chat:
     def _run_office_spawn(self, p):
         try:
             from app import eliot_office_spawn as spawn
+            from app import eliot_auto_analysis as auto
             started = spawn.spawn_and_start(
                 p['org'], str(p.get('title') or 'Encargo')[:160], str(p.get('detail') or '')[:200],
                 worker_id=p.get('worker_id'),
             )
         except Exception:
             return '⚠️ No pude arrancar el encargo en la oficina. Prueba desde Tareas.'
+        why = ''
+        try:
+            why = auto.explain_reason(started.get('reason'))
+        except Exception:
+            why = str(started.get('reason') or '')
+        if started.get('execution_started') and started.get('run_status') == 'completed':
+            who = f", trabajador {started.get('worker_id')}" if started.get('worker_id') else ''
+            return (f"✅ Oficina: trabajo REAL hecho (tarea {started.get('task_id')}, "
+                    f"borrador completado{who}). Ábrelo en Tareas / Oficina.")
         if started.get('execution_started'):
             who = f", trabajador {started.get('worker_id')}" if started.get('worker_id') else ''
-            return (f"✅ Oficina: encargo arrancado (tarea {started.get('task_id')}, "
-                    f"{started.get('run_status')}{who}). Síguelo en Tareas / Oficina.")
+            note = f" ({why})" if why else ''
+            return (f"✅ Oficina: encargo en marcha (tarea {started.get('task_id')}, "
+                    f"{started.get('run_status')}{who}){note}. Síguelo en Tareas / Oficina.")
         if started.get('task_id'):
-            return (f"⚠️ Oficina: tarea {started.get('task_id')} creada, pero el borrador no arrancó "
-                    f"({started.get('reason')}). Revisa Tareas.")
-        return f"⚠️ No pude crear el encargo ({started.get('reason')})."
+            return (f"⚠️ Oficina: tarea {started.get('task_id')} creada, pero el borrador no arrancó"
+                    f"{': ' + why if why else ''}. Revisa Tareas y el ejecutor.")
+        return f"⚠️ No pude crear el encargo{': ' + why if why else ''}."
 
     def _resolve_empresa(self, empresa, feeds):
         org, e = _find(self.notifier, empresa)

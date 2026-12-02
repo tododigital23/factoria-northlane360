@@ -1,14 +1,40 @@
 """Al asignar un encargo, el dueño ya autorizó: aprueba y genera el borrador sin otra pantalla.
 
-No abre GitHub ni el motor documental. Si el ejecutor está apagado o hay descanso,
-la tarea queda pending y el monitoreo lo refleja; nunca rompe el assign.
+No abre GitHub ni el motor documental. Si el ejecutor OpenAI está apagado pero Freddy
+tiene Anthropic (acciones on), genera el borrador igual para que el «sí» trabaje de verdad.
 """
 from __future__ import annotations
 
 from uuid import UUID, uuid4
 
 from app import organizations_api as orgs
-from app.eliot_analysis_executor import generate_draft, is_enabled_for
+from app.eliot_analysis_executor import (
+    freddy_draft_available,
+    generate_draft,
+    generate_draft_anthropic,
+    is_enabled_for,
+)
+
+
+REASON_ES = {
+    "on_break": "la empresa está en descanso",
+    "break_check_failed": "no pude comprobar el descanso",
+    "executor_disabled": "falta activar el ejecutor (OpenAI allowlist) o Anthropic de Freddy",
+    "approval_failed": "no pude aprobar el borrador en la base",
+    "claim_failed": "no pude reclamar la ejecución",
+    "persist_failed": "el borrador se generó pero no se guardó bien",
+    "auto_failed": "falló el arranque automático",
+    "no_worker": "no hay trabajador IA disponible",
+    "no_owner_subject": "no hay propietario para autorizar el borrador",
+    "create_failed": "no pude crear la tarea",
+    "worker_not_found": "no encontré ese trabajador",
+}
+
+
+def explain_reason(code: str | None) -> str:
+    if not code:
+        return ""
+    return REASON_ES.get(str(code), str(code))
 
 
 def start_for_owner_task(organization_id, task_id, worker_id, subject: str) -> dict:
@@ -23,7 +49,9 @@ def start_for_owner_task(organization_id, task_id, worker_id, subject: str) -> d
         out["reason"] = "on_break" if code == 409 else "break_check_failed"
         return out
 
-    if not is_enabled_for(org):
+    openai_ok = is_enabled_for(org)
+    freddy_ok = freddy_draft_available()
+    if not openai_ok and not freddy_ok:
         out["reason"] = "executor_disabled"
         return out
 
@@ -78,12 +106,14 @@ def start_for_owner_task(organization_id, task_id, worker_id, subject: str) -> d
         return out
 
     from app.eliot_durable_budget import enabled as durable_enabled
-    # generate_draft ya mete el snapshot MySQL/hosting cuando hay conector.
-    draft, reason = generate_draft(
-        org,
-        title,
-        **({"verified_subject": subject, "request_key": run_key} if durable_enabled() else {}),
-    )
+    if openai_ok:
+        draft, reason = generate_draft(
+            org,
+            title,
+            **({"verified_subject": subject, "request_key": run_key} if durable_enabled() else {}),
+        )
+    else:
+        draft, reason = generate_draft_anthropic(org, title)
     outcome = "completed" if draft is not None else "failed"
     failure = None if draft is not None else (reason or "internal_error")
     try:
@@ -103,6 +133,8 @@ def start_for_owner_task(organization_id, task_id, worker_id, subject: str) -> d
             return out
         out["execution_started"] = True
         out["run_status"] = outcome
+        if outcome == "failed":
+            out["reason"] = reason or "draft_failed"
         return out
     except Exception:
         out["reason"] = "persist_failed"
