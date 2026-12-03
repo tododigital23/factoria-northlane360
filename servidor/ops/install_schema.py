@@ -55,6 +55,8 @@ ORDER = (
     SQL_DIR / "040_company_break.sql",
     SQL_DIR / "041_invite_open_check.sql",
     SQL_DIR / "042_company_connectors.sql",
+    SQL_DIR / "043_analysis_approval_expiry_fix.sql",
+    SQL_DIR / "044_organization_ai_motor.sql",
 )
 
 
@@ -179,6 +181,7 @@ $$;
             log("esquema ya presente")
             _ensure_my_organizations(cur)
             _ensure_sql_file(cur, "042_company_connectors.sql", "eliot.company_connectors")
+            _ensure_sql_file(cur, "044_organization_ai_motor.sql", "eliot.organization_ai_motor")
             _ensure_migrator_bypass_rls(cur)
             return 0
         # 025 crea eliot_execution_worker; hace falta CREATEROLE solo durante el apply.

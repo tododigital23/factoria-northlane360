@@ -11,7 +11,7 @@ from typing import Literal
 from urllib.parse import urlparse
 from uuid import UUID
 from fastapi import APIRouter,Header,HTTPException
-from pydantic import Field
+from pydantic import ConfigDict,Field
 from app import organizations_api as identity
 from app.eliot_tool_control_api import StrictRequest,_cursor,_owner
 
@@ -351,6 +351,7 @@ def run_due(organization_id:UUID,authorization:str|None=Header(default=None)):
 FUNCTIONS.update({
  'requests':('eliot.owner_request_agent_task(uuid,uuid,text,text,uuid)','eliot.my_task_requests(uuid)'),
  'memory':('eliot.my_company_memory(uuid)','eliot.owner_set_company_memory(uuid,text,text)'),
+ 'ai_motor':('eliot.my_organization_ai_motor(uuid)','eliot.owner_set_organization_ai_motor(uuid,boolean)'),
 })
 MEMORY_KEYS=('audience','pricing','value_proposition','brand_tone','products','faq')
 MemoryKey=Literal['audience','pricing','value_proposition','brand_tone','products','faq']
@@ -419,3 +420,32 @@ def set_memory(organization_id:UUID,key:MemoryKey,body:MemoryItem,authorization:
   if not row or not isinstance(row[0],dict) or row[0].get('key')!=key or row[0].get('updated') is not True:
    raise HTTPException(503,'Memory update unconfirmed')
  return {'organization_id':str(organization_id),'key':key,'updated':True}
+
+# 044: motor IA por empresa (interruptor del propietario; plataforma OpenAI sigue en Railway).
+class AiMotorBody(StrictRequest):
+ model_config=ConfigDict(extra='forbid',strict=True)
+ enabled:bool
+
+@router.get('/organizations/{organization_id}/ai-motor')
+def get_ai_motor(organization_id:UUID,authorization:str|None=Header(default=None)):
+ subject=_owner(organization_id,authorization,write=False)
+ with _cursor(subject) as cur:
+  enabled=ready(cur,'ai_motor');data=None
+  if enabled:
+   cur.execute('SELECT eliot.my_organization_ai_motor(%s)',(organization_id,));row=cur.fetchone()
+   data=row[0] if row else None
+   if not isinstance(data,dict) or type(data.get('enabled')) is not bool:
+    raise HTTPException(503,'AI motor state unconfirmed')
+ return {'organization_id':str(organization_id),'available':enabled,
+  'enabled':bool(data and data['enabled']),'updated_at':data.get('updated_at') if isinstance(data,dict) else None}
+
+@router.post('/organizations/{organization_id}/ai-motor')
+def set_ai_motor(organization_id:UUID,body:AiMotorBody,authorization:str|None=Header(default=None)):
+ subject=_owner(organization_id,authorization,write=True)
+ with _cursor(subject) as cur:
+  _require(cur,'ai_motor')
+  cur.execute('SELECT eliot.owner_set_organization_ai_motor(%s,%s)',(organization_id,body.enabled))
+  row=cur.fetchone();data=row[0] if row else None
+  if not isinstance(data,dict) or data.get('enabled') is not body.enabled or data.get('organization_id')!=str(organization_id):
+   raise HTTPException(503,'AI motor change unconfirmed')
+ return {'organization_id':str(organization_id),'available':True,'enabled':body.enabled,'changed':data.get('changed') is True}

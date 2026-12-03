@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone, timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import (DateTime, ForeignKey, Index, Integer, String, Text,
+from sqlalchemy import (Boolean, DateTime, ForeignKey, Index, Integer, String, Text,
                         UniqueConstraint, create_engine, func, select, and_)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, Session, sessionmaker
 
@@ -64,6 +64,8 @@ IMPLEMENTED = {
     "eliot.my_company_memory(uuid)", "eliot.owner_set_company_memory(uuid,text,text)",
     "eliot.my_company_break(uuid)", "eliot.owner_set_company_break(uuid,boolean)",
     "eliot.company_on_break(uuid)",
+    "eliot.my_organization_ai_motor(uuid)", "eliot.owner_set_organization_ai_motor(uuid,boolean)",
+    "eliot.organization_ai_motor_enabled(uuid)",
     "eliot.owner_create_viewer_invite(uuid,text,text,integer)", "eliot.redeem_viewer_invite(text)",
     "eliot.owner_viewers(uuid)", "eliot.owner_revoke_viewer(uuid,uuid)",
     "eliot.my_viewer_owner_subject()", "eliot.viewer_invite_is_open(text)",
@@ -302,6 +304,14 @@ class Break(Base):
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     ended_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AiMotor(Base):
+    __tablename__ = "eliot_organization_ai_motor"
+    organization_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
 class Viewer(Base):
@@ -868,6 +878,7 @@ class PortableConnection:
             for cap in caps:
                 self.session.add(Capability(organization_id=v_org, capability=cap))
                 self._ensure_capability_departments(v_org, cap)
+            self.session.add(AiMotor(organization_id=v_org, enabled=True, updated_by=user.id))
             self.session.add(HoldingAudit(holding_id=str(holding_id), organization_id=v_org, actor=user.id,
                                           action="company_provisioned",
                                           detail=json.dumps({"slot": v_slot, "capabilities": caps, "request_key": str(key)})))
@@ -1157,6 +1168,30 @@ class PortableConnection:
     def fn_company_on_break(self, org):
         row = self.session.scalar(select(Break).where(Break.organization_id == str(org), Break.ended_at.is_(None)))
         return [(row is not None,)]
+
+    def fn_my_organization_ai_motor(self, org):
+        self._member(org)
+        row = self.session.get(AiMotor, str(org))
+        return [(_json({"organization_id": str(org), "enabled": bool(row and row.enabled),
+                        "updated_at": row.updated_at if row else None}),)]
+
+    def fn_owner_set_organization_ai_motor(self, org, enabled):
+        user = self._member(org, owner=True)
+        if enabled is None:
+            raise db.errors.InvalidParameterValue("Missing value")
+        row = self.session.get(AiMotor, str(org))
+        changed = False
+        if row is None:
+            self.session.add(AiMotor(organization_id=str(org), enabled=bool(enabled), updated_by=user.id))
+            changed = True
+        elif row.enabled is not bool(enabled):
+            row.enabled, row.updated_by, row.updated_at = bool(enabled), user.id, _now()
+            changed = True
+        return [(_json({"organization_id": str(org), "enabled": bool(enabled), "changed": changed}),)]
+
+    def fn_organization_ai_motor_enabled(self, org):
+        row = self.session.get(AiMotor, str(org))
+        return [(bool(row and row.enabled),)]
 
     def fn_owner_create_viewer_invite(self, holding_id, label, token_hash, hours):
         user = self._holding_actor(holding_id)

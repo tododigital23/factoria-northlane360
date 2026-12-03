@@ -122,7 +122,7 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
     body:JSON.stringify({approval_id:approvalId,request_key:runKey})
    });
    if(res.status===503){
-    throw Error("Motor IA apagado o no configurado para esta empresa (Railway: ELIOT_ANALYSIS_EXECUTOR_ENABLED=true, OPENAI_API_KEY, ELIOT_OPENAI_ALLOWED_ORGANIZATIONS con el UUID de la empresa).");
+    throw Error("Motor IA apagado o no configurado para esta empresa. Actívalo en Gestionar empresa → Perfil → Motor IA (hace falta OpenAI configurado en la plataforma).");
    }
    if(!res.ok){
     let detail="";
@@ -190,7 +190,7 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
   {!hasDraft&&autoNote&&<p role="status">{autoNote}</p>}
   {error&&<p role="alert">{error}</p>}
   {status&&<p role="status">{status}</p>}
-  {motorOff&&<p role="status">Aviso: el motor IA figura deshabilitado para esta empresa. Revisa Railway (ejecutor + OpenAI + allowlist) o reintenta abajo.</p>}
+  {motorOff&&<p role="status">Aviso: el motor IA figura deshabilitado para esta empresa. Actívalo en Gestionar empresa → Perfil → Motor IA (y comprueba que OpenAI esté configurado en la plataforma) o reintenta abajo.</p>}
   {workerState&&workerState!=="idle"&&showGenerate&&<p role="status">El responsable está en estado «{workerState}». Si el arranque automático falla, déjalo en idle en Trabajadores IA.</p>}
   {runs&&runs.length===0&&!busy&&!autoNote&&<p role="status">Sin borrador aún; el sistema lo genera solo al asignar.</p>}
   {showRetry&&<p>

@@ -22,6 +22,9 @@ on:
       - 'db/eliot/040_company_break.sql'
       - 'db/eliot/041_invite_open_check.sql'
       - 'tests/pg/company_break.py'
+      - 'db/eliot/043_analysis_approval_expiry_fix.sql'
+      - 'db/eliot/044_organization_ai_motor.sql'
+      - 'tests/pg/organization_ai_motor.py'
       - 'db/eliot/037_holding_storage.sql'
       - 'tests/**'
       - '.github/workflows/durable-document-jobs-043.yml'
@@ -112,8 +115,11 @@ jobs:
       - run: psql -v ON_ERROR_STOP=1 -f db/eliot/039_holding_viewers.sql
       - run: psql -v ON_ERROR_STOP=1 -f db/eliot/040_company_break.sql
       - run: psql -v ON_ERROR_STOP=1 -f db/eliot/041_invite_open_check.sql
+      - run: psql -v ON_ERROR_STOP=1 -f db/eliot/043_analysis_approval_expiry_fix.sql
+      - run: psql -v ON_ERROR_STOP=1 -f db/eliot/044_organization_ai_motor.sql
       - run: PYTHONPATH=. python tests/pg/holding_viewers.py
       - run: PYTHONPATH=. python tests/pg/company_break.py
+      - run: PYTHONPATH=. python tests/pg/organization_ai_motor.py
       - run: PYTHONPATH=. python tests/pg/tenant_isolation_sweep.py
   python-grants:
     runs-on: ubuntu-latest

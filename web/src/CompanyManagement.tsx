@@ -4,19 +4,19 @@ import type {KeyboardEvent} from "react";
 import {useAuth0} from "./auth";
 import {CAPABILITIES,CAPABILITY_INFO,STATE_LABEL} from "./holdingApi";
 import type {Capability,CapabilityState,HoldingCompany,ManageTab} from "./holdingApi";
-import {CADENCES,CADENCE_LABEL,ROUTINE_TEMPLATES,companyNamePayload,retirePayload,validRetireAck,validRenameAck,validateCompanyName,emptyRoutine,newestFirst,profilePayload,routinePayload,urls,validCapabilityAck,validControlAck,validDepartments,validMessageList,validProfileAck,validRoutineAck,validRoutineList,validRunDueAck,validWorkers,validateProfile,validateRoutine} from "./companyManagementApi";
+import {CADENCES,CADENCE_LABEL,ROUTINE_TEMPLATES,companyNamePayload,retirePayload,validAiMotorState,validRetireAck,validRenameAck,validateCompanyName,emptyRoutine,newestFirst,profilePayload,routinePayload,urls,validCapabilityAck,validControlAck,validDepartments,validMessageList,validProfileAck,validRoutineAck,validRoutineList,validRunDueAck,validWorkers,validateProfile,validateRoutine} from "./companyManagementApi";
 import {useDialogFocus} from "./office/useDialogFocus";
 import {IntegrationTab} from "./IntegrationTab";
 import {HostingConnectors} from "./HostingConnectors";
 import {StoreOps} from "./StoreOps";
-import type {AgentMessage,CapabilityChange,Department,ProfileDraft,Routine,RoutineDraft,Worker} from "./companyManagementApi";
+import type {AgentMessage,AiMotorState,CapabilityChange,Department,ProfileDraft,Routine,RoutineDraft,Worker} from "./companyManagementApi";
 
 export const MANAGEMENT_UNAVAILABLE="La gestión de la empresa aún no está disponible en el servidor (actualización 034). No se muestran controles.";
 export const MANAGEMENT_UNCONFIRMED="No se ha podido confirmar el resultado. Puedes reintentar: se enviará exactamente la misma solicitud.";
 const READ={authorizationParams:{audience:"https://api.eliot.internal",scope:"read:tasks"}};
 const WRITE={authorizationParams:{audience:"https://api.eliot.internal",scope:"read:tasks create:tasks"}};
 type Sent={kind:"ok";raw:unknown}|{kind:"status";status:number}|{kind:"uncertain"}|{kind:"aborted"};
-type Op="profile"|"rename"|"retire"|"capability"|"routine"|"control"|"runDue";
+type Op="profile"|"rename"|"retire"|"capability"|"routine"|"control"|"runDue"|"aiMotor";
 const conflict:Record<Op,string>={
  profile:"El servidor no ha guardado el perfil: ahora mismo la empresa no admite este cambio.",
  rename:"No se ha cambiado el nombre: ya hay otra empresa con ese nombre en el holding.",
@@ -24,7 +24,8 @@ const conflict:Record<Op,string>={
  capability:"El servidor no ha aplicado el cambio: la capacidad ya cambió de estado o no se puede modificar aquí.",
  routine:"El servidor no ha creado la rutina: ya existe una igual, o el agente o el departamento ya no son válidos.",
  control:"La rutina ya no permite ese cambio. Actualiza la lista.",
- runDue:"No se han podido crear las tareas vencidas ahora mismo. Vuelve a intentarlo más tarde."
+ runDue:"No se han podido crear las tareas vencidas ahora mismo. Vuelve a intentarlo más tarde.",
+ aiMotor:"No se ha podido cambiar el motor IA ahora mismo. Actualiza y vuelve a intentarlo."
 };
 function statusMessage(op:Op,status:number){
  if(status===409)return conflict[op];
@@ -161,6 +162,50 @@ function CompanyNameCard({company,canEdit,onChanged,onUnavailable}:{company:Hold
  </section>;
 }
 
+function AiMotorCard({company,canEdit,onUnavailable}:{company:HoldingCompany;canEdit:boolean;onUnavailable:()=>void}){
+ const {get,post}=useApi();const {busy,run}=useRunner();const org=company.organization_id;const uid=useId();
+ const [state,setState]=useState<"loading"|AiMotorState|"unavailable"|"error">("loading");
+ const [message,setMessage]=useState(""),[error,setError]=useState("");
+ const load=useCallback(()=>{
+  const abort=new AbortController();
+  setState("loading");setMessage("");setError("");
+  (async()=>{try{
+   const r=await get(urls.aiMotor(org),abort.signal);if(abort.signal.aborted)return;
+   if(r.status===503){setState("unavailable");return;}
+   if(!r.ok){setState("error");return;}
+   const raw:unknown=await r.json();if(abort.signal.aborted)return;
+   if(!validAiMotorState(raw,org)||!raw.available){setState(raw&&typeof raw==="object"&&(raw as {available?:boolean}).available===false?"unavailable":"error");return;}
+   setState(raw);
+  }catch{if(!abort.signal.aborted)setState("error");}})();
+  return()=>abort.abort();
+ },[get,org]);
+ useEffect(()=>load(),[load]);
+ const toggle=(enabled:boolean)=>run("aiMotor",async signal=>{
+  setMessage("");setError("");
+  const r=await post(urls.aiMotor(org),JSON.stringify({enabled}),signal);if(r.kind==="aborted")return;
+  if(r.kind==="status"){if(r.status===503)onUnavailable();else setError(statusMessage("aiMotor",r.status));return;}
+  if(r.kind==="uncertain"||!validAiMotorState(r.raw,org)||r.raw.enabled!==enabled){setError(MANAGEMENT_UNCONFIRMED);return;}
+  setState(r.raw);setMessage(enabled?"Motor IA activado para esta empresa.":"Motor IA desactivado para esta empresa.");
+ });
+ if(state==="loading")return <section aria-label="Motor IA" className="management-card"><h3>Motor IA</h3><p>Consultando el estado del motor…</p></section>;
+ if(state==="unavailable")return <section aria-label="Motor IA" className="management-card"><h3>Motor IA</h3><p className="management-note" role="status">El interruptor del motor IA aún no está disponible en este servidor (actualización 044).</p></section>;
+ if(state==="error")return <section aria-label="Motor IA" className="management-card"><h3>Motor IA</h3><p role="alert">No se ha podido leer el estado del motor. <button type="button" className="campus-ghost" onClick={()=>load()}>Reintentar</button></p></section>;
+ const on=state.enabled;
+ return <section aria-label="Motor IA" className="management-card">
+  <h3>Motor IA</h3>
+  <p className="wizard-help">Activa el borrador automático y el análisis de tareas para esta empresa. Hace falta que la plataforma tenga OpenAI configurado (claves en el entorno del servidor); este interruptor solo decide si <strong>esta</strong> empresa lo usa.</p>
+  <div className="wizard-field">
+   <label htmlFor={uid+"motor"}>
+    <input id={uid+"motor"} type="checkbox" checked={on} disabled={!canEdit||!!busy} onChange={e=>void toggle(e.target.checked)}/>
+    {" "}Activar motor IA para esta empresa
+   </label>
+   <small>{on?"Encendido: los encargos pueden generar borrador automático.":"Apagado: no se arranca borrador IA hasta que lo actives."}</small>
+  </div>
+  {message&&<p className="management-ok" role="status">{message}</p>}
+  {error&&<p className="wizard-error" role="alert">{error}</p>}
+ </section>;
+}
+
 function ProfileTab({company,canEdit,available,onChanged,onUnavailable}:{company:HoldingCompany;canEdit:boolean;available:boolean|null;onChanged:()=>void;onUnavailable:()=>void}){
  const {post}=useApi();const {busy,run}=useRunner();const org=company.organization_id;const uid=useId();
  const [draft,setDraft]=useState<ProfileDraft>({project_name:company.project_name,project_summary:company.project_summary,repository:company.repository??"",website_url:company.website_url??""});
@@ -196,6 +241,7 @@ function ProfileTab({company,canEdit,available,onChanged,onUnavailable}:{company
   <small id={uid+k+"-h"} className={show(k)?"wizard-error":undefined}>{show(k)||help}</small></div>;
  return <div className="management-grid">
   <CompanyNameCard company={company} canEdit={canEdit} onChanged={onChanged} onUnavailable={onUnavailable}/>
+  <AiMotorCard company={company} canEdit={canEdit} onUnavailable={onUnavailable}/>
   <section aria-label="Perfil del proyecto" className="management-card">
    <h3>Perfil del proyecto</h3>
    {field("project_name","Nombre del proyecto","Entre 2 y 120 caracteres.",{maxLength:200})}

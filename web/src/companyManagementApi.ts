@@ -16,7 +16,8 @@ export const urls={
  runDue:(o:string)=>orgUrl(o)+"/routines/run-due",
  messages:(o:string)=>orgUrl(o)+"/agent-messages",
  departments:(o:string)=>orgUrl(o)+"/departments",
- workers:(o:string)=>orgUrl(o)+"/workers"
+ workers:(o:string)=>orgUrl(o)+"/workers",
+ aiMotor:(o:string)=>orgUrl(o)+"/ai-motor"
 };
 const obj=(v:unknown):v is Record<string,unknown>=>typeof v==="object"&&v!==null&&!Array.isArray(v);
 const str=(v:unknown,min=1,max=10_000)=>typeof v==="string"&&chars(v)>=min&&chars(v)<=max;
@@ -121,6 +122,14 @@ export const ROUTINE_TEMPLATES:{department:string;title:string;instructions:stri
  {department:"Desarrollo",title:"Revisión semanal del repositorio",instructions:"Revisa los cambios de la semana en el repositorio y señala riesgos, deuda técnica y tareas pendientes.",cadence:"weekly",capability:"repository"},
  {department:"Automatizaciones",title:"Revisión semanal de automatizaciones",instructions:"Comprueba qué automatizaciones han fallado o se han quedado sin uso y propone correcciones.",cadence:"weekly",capability:"automation"}
 ];
+
+/* ---------- Motor IA (044) ---------- */
+export type AiMotorState={organization_id:string;available:boolean;enabled:boolean;updated_at:string|null;changed?:boolean};
+export function validAiMotorState(raw:unknown,org:string):raw is AiMotorState{
+ return obj(raw)&&raw.organization_id===org&&typeof raw.available==="boolean"&&typeof raw.enabled==="boolean"
+  &&(raw.updated_at===null||(typeof raw.updated_at==="string"&&Number.isFinite(Date.parse(raw.updated_at))))
+  &&!(raw.enabled&&!raw.available)&&(raw.changed===undefined||typeof raw.changed==="boolean");
+}
 
 /* ---------- Mensajes entre agentes ---------- */
 export type AgentMessage={id:string;from_worker_id:string;from_worker:string;to_worker_id:string;to_worker:string;task_id:string|null;body:string;created_at:string};

@@ -86,6 +86,8 @@ window.fetch=async(input:RequestInfo|URL,init?:RequestInit)=>{
    const all=params.get("paro")==="todos";o.workers.forEach((w,i)=>{const off=(all||i%2===1||w.recorded_state==="inactive")&&!hired.has(w.id);if(off){Object.assign(w,{recorded_state:"inactive",phase:"inactive",job_id:null,task_id:null,task_title:null,animation_until:null});}else if(w.recorded_state==="inactive"){w.recorded_state="idle";w.phase="available";}});return json(o);}
   if(path==="break"){if(init?.method==="POST"){restDemo.on=JSON.parse(String(init.body)).on;restDemo.since=restDemo.on?new Date().toISOString():null;}
    return json({organization_id:MOCK_ORG,available:true,on_break:restDemo.on,since:restDemo.since,...(init?.method==="POST"?{changed:true}:{})});}
+  if(path==="ai-motor"){if(init?.method==="POST"){const body=JSON.parse(String(init.body)) as {enabled:boolean};(globalThis as {__aiMotor?:boolean}).__aiMotor=!!body.enabled;}
+   const on=!!(globalThis as {__aiMotor?:boolean}).__aiMotor;return json({organization_id:MOCK_ORG,available:true,enabled:on,updated_at:on?new Date().toISOString():null,...(init?.method==="POST"?{changed:true}:{})});}
   if(path==="execution/office-overview")return json(mockOverview());
   if(path==="tasks"){const list=mockTasks() as {id:string;department_id:string;assignee_worker_id:string;title:string;status:string;created_at:string}[];
    // ?live=1: en cada consulta un agente recibe un encargo y, dos consultas después, lo termina (solo en esta vista previa).

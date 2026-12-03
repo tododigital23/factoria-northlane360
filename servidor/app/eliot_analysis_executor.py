@@ -23,18 +23,55 @@ MAX_REPORT_CHARS = 4500
 MAX_DB_CHARS = 8000
 
 
+def _db_motor_enabled(organization_id: str) -> bool:
+    """Flag por empresa en BD (044). Sin migración o sin fila = apagado. Fallos = apagado."""
+    try:
+        from app.eliot_store_feed import _admin_connect
+        conn = _admin_connect()
+        if conn is not None:
+            try:
+                found = conn.execute("SELECT to_regclass('eliot.organization_ai_motor')").fetchone()
+                if not found or not found[0]:
+                    return False
+                row = conn.execute(
+                    "SELECT enabled FROM eliot.organization_ai_motor WHERE organization_id=%s",
+                    (organization_id,),
+                ).fetchone()
+                return bool(row and row[0] is True)
+            finally:
+                conn.close()
+        from app import eliot_db
+        params = eliot_db.identity_params()
+        with eliot_db.connect(**params) as c:
+            with c.cursor() as cur:
+                cur.execute("SELECT to_regprocedure(%s)", ("eliot.organization_ai_motor_enabled(uuid)",))
+                found = cur.fetchone()
+                if not found or not found[0]:
+                    return False
+                cur.execute("SELECT eliot.organization_ai_motor_enabled(%s)", (organization_id,))
+                row = cur.fetchone()
+                return bool(row and row[0] is True)
+    except Exception:
+        return False
+
+
 def is_enabled_for(organization_id: str) -> bool:
-    allowed = {
-        part.strip() for part in os.getenv("ELIOT_OPENAI_ALLOWED_ORGANIZATIONS", "").split(",")
-        if part.strip()
-    }
-    return (
+    """Plataforma OK (Railway) y (flag BD o allowlist env de compatibilidad)."""
+    platform = (
         os.getenv("ELIOT_ANALYSIS_EXECUTOR_ENABLED") == "true"
         and os.getenv("ELIOT_OPENAI_ENABLED") == "true"
         and bool(os.getenv("OPENAI_API_KEY"))
         and os.getenv("ELIOT_OPENAI_MODEL", "gpt-6-luna") in MODEL_ALLOWLIST
-        and organization_id in allowed
     )
+    if not platform:
+        return False
+    allowed = {
+        part.strip() for part in os.getenv("ELIOT_OPENAI_ALLOWED_ORGANIZATIONS", "").split(",")
+        if part.strip()
+    }
+    if organization_id in allowed:
+        return True
+    return _db_motor_enabled(organization_id)
 
 
 def freddy_draft_available() -> bool:
