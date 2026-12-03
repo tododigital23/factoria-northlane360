@@ -766,8 +766,9 @@ class PortableConnection:
                 raise db.errors.InvalidParameterValue("Conflicting retry")
             return [(row.status,)]
         before = row.status
-        if (action == "block" and before != "pending") or (action == "resume" and before != "blocked") or (
-                action == "cancel" and before not in ("pending", "blocked")):
+        if (action == "block" and before != "pending") or (
+                action == "resume" and before not in ("blocked", "completed", "failed")) or (
+                action == "cancel" and before not in ("pending", "blocked", "completed", "failed")):
             raise db.errors.InvalidParameterValue("Invalid task transition")
         after = {"block": "blocked", "resume": "pending", "cancel": "cancelled"}[action]
         row.status, row.updated_at = after, _now()

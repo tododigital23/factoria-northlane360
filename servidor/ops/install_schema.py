@@ -59,6 +59,7 @@ ORDER = (
     SQL_DIR / "044_organization_ai_motor.sql",
     SQL_DIR / "045_company_motor_assign_idle.sql",
     SQL_DIR / "046_allow_title_draft_with_durable.sql",
+    SQL_DIR / "047_reopen_completed_tasks.sql",
 )
 
 
@@ -187,6 +188,7 @@ $$;
             _ensure_sql_file(cur, "044_organization_ai_motor.sql", "eliot.organization_ai_motor")
             _ensure_sql_file(cur, "045_company_motor_assign_idle.sql", "eliot.company_motor_assign_idle_v1()")
             _ensure_sql_file(cur, "046_allow_title_draft_with_durable.sql", "eliot.allow_title_draft_with_durable_v1()")
+            _ensure_sql_file(cur, "047_reopen_completed_tasks.sql", "eliot.reopen_completed_tasks_v1()")
             _ensure_migrator_bypass_rls(cur)
             return 0
         # 025 crea eliot_execution_worker; hace falta CREATEROLE solo durante el apply.

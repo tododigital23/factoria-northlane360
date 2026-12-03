@@ -10,10 +10,11 @@ type Capability={organization_id:string;enabled:boolean;motor_enabled?:boolean;p
 type Props={
  organizationId:string;taskId:string;
  workerId?:string|null;workerState?:string|null;taskStatus?:string;
+ onTaskChanged?:()=>void;
 };
 
  /** Monitoreo; el borrador arranca solo al asignar (sin pulsar Autorizar). */
-export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerState=null,taskStatus="pending"}:Props){
+export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerState=null,taskStatus="pending",onTaskChanged}:Props){
  const {getAccessTokenSilently}=useAuth0();
  const [runs,setRuns]=useState<Run[]|null>(null);
  const [cap,setCap]=useState<Capability|null>(null);
@@ -28,6 +29,7 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
  const root=API_ROOT+"/v1/me/organizations/"+encodeURIComponent(organizationId);
  const taskBase=root+"/tasks/"+encodeURIComponent(taskId)+"/execution";
  const pending=taskStatus==="pending";
+ const reopenable=taskStatus==="completed"||taskStatus==="failed";
  const assigned=!!workerId;
  const reasonLabel=(code:string|null)=>{
   if(code==="rate_limited")return "Límite de ritmo del modelo (espera unos segundos y reintenta).";
@@ -91,12 +93,25 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
   }
  },[cap]);
 
- async function generateNow(){
+ async function ensurePending(access:string){
+  if(pending)return;
+  if(!reopenable)throw Error("La tarea no está pending; no se puede generar un borrador nuevo.");
+  const url=root+"/tasks/"+encodeURIComponent(taskId)+"/status";
+  const resp=await fetch(url,{
+   method:"POST",
+   headers:{Authorization:"Bearer "+access,"Content-Type":"application/json"},
+   body:JSON.stringify({action:"resume",reason:"Relanzar borrador tras schema/motor",request_key:crypto.randomUUID()})
+  });
+  if(!resp.ok)throw Error("No se pudo devolver la tarea a pendiente (HTTP "+resp.status+").");
+  onTaskChanged?.();
+ }
+
+ async function generateNow(opts?:{force?:boolean}){
   if(busy||!workerId){
    setError(!workerId?"Asigna un responsable antes de generar el borrador.":"Espera a que termine la petición en curso.");
    return;
   }
-  if(!pending){
+  if(!pending&&!reopenable){
    setError("La tarea no está pending; no se puede generar un borrador nuevo.");
    return;
   }
@@ -112,6 +127,7 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
   setBusy(true);setError("");setStatus("");
   try{
    const access=await token(true);
+   await ensurePending(access);
    // Siempre pedir autorización fresca (o reutilizar solo la vigente del servidor).
    // No confiar en approval en memoria tras un fallo de claim.
    let approvalId:string|undefined;
@@ -217,9 +233,9 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
      ?"Aviso: Motor IA apagado en esta empresa. Actívalo en Gestionar empresa → Perfil (esta empresa, no otra)."
      :"Aviso: el motor IA no está listo. Revisa el perfil de esta empresa y OpenAI en Railway."))
   :"";
- const showGenerate=assigned&&pending&&!hasDraft;
- // Siempre ofrecer reintento si aún no hay borrador (no depender de autoTried: Actualizar no lo oculta).
- const showRetry=showGenerate;
+ const canRun=assigned&&(pending||reopenable);
+ const showFirst=canRun&&!hasDraft;
+ const showRelaunch=canRun&&!!hasDraft;
  const visibleRuns=(!runs)?null:hasDraft
   ?runs.filter(r=>r.state==="completed"&&!!r.report)
   :runs;
@@ -232,21 +248,27 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
   {error&&<p role="alert">{error}</p>}
   {status&&<p role="status">{status}</p>}
   {motorOff&&motorHint&&<p role="status">{motorHint}</p>}
-  {workerState&&workerState!=="idle"&&showGenerate&&<p role="status">El responsable está en estado «{workerState}». Si el arranque automático falla, déjalo en idle en Trabajadores IA.</p>}
+  {workerState&&workerState!=="idle"&&canRun&&<p role="status">El responsable está en estado «{workerState}». Si el arranque automático falla, déjalo en idle en Trabajadores IA.</p>}
   {runs&&runs.length===0&&!busy&&!autoNote&&!error&&<p role="status">Sin borrador aún. Pulsa «Reintentar borrador» para generarlo ahora.</p>}
-  {showRetry&&<p>
+  {showFirst&&<p>
    <button type="button" className="office-primary" disabled={busy||motorOff} onClick={()=>{autoTried.current=true;void generateNow();}}
     style={{display:"inline-block",marginTop:8,padding:"10px 16px",fontWeight:600}}>
     {busy?"Generando…":"Reintentar borrador →"}
    </button>
   </p>}
-  {!assigned&&pending&&<p role="status">Asigna un responsable (Programador IA); el borrador arrancará solo.</p>}
+  {showRelaunch&&<p>
+   <button type="button" className="office-primary" disabled={busy||motorOff} onClick={()=>{autoTried.current=true;void generateNow({force:true});}}
+    style={{display:"inline-block",marginTop:8,padding:"10px 16px",fontWeight:600}}>
+    {busy?"Generando…":(reopenable?"Volver a lanzar borrador →":"Generar borrador nuevo →")}
+   </button>
+  </p>}
+  {!assigned&&(pending||reopenable)&&<p role="status">Asigna un responsable (Programador IA); el borrador arrancará solo.</p>}
   {visibleRuns&&visibleRuns.map(r=><article key={r.id} className="task-analysis-run">
    <div className="analysis-run-meta"><strong>{r.state}</strong><span>{new Date(r.started_at).toLocaleString("es-ES")}</span></div>
    {r.report&&<ReportMarkdown content={r.report}/>}
    {r.error_code&&<p>{reasonLabel(r.error_code)}</p>}
    {r.state==="completed"&&
-    <p role="status">Este borrador está completo. Si el cambio de tienda ya se aplicó por Telegram, puedes <strong>Cancelar</strong> la tarea aquí abajo para quitar el aviso «Te necesita» en la oficina.</p>}
+    <p role="status">Borrador listo. Puedes <strong>Volver a lanzar</strong>, <strong>Volver a pendiente</strong> o <strong>Cancelar</strong> la tarea abajo.</p>}
   {r.state==="completed"&&r.report&&r.report.includes("datos reales de la base")&&
     <p role="status">Si aún no se aplicó nada: Operación tienda o Telegram «mejora» → «sí» (hace falta ELIOT_COMPANY_DB_WRITES=on).</p>}
   </article>)}

@@ -14,8 +14,15 @@ export function TaskStatusControls({organizationId,taskId,status,onChanged}:Prop
  const [requestKey,setRequestKey]=useState("");
  const [busy,setBusy]=useState(false);
  const [feedback,setFeedback]=useState("");
- const options:Action[]=status==="pending"?["block","cancel"]:status==="blocked"?["resume","cancel"]:[];
- const labels:Record<Action,string>={block:"Bloquear",resume:"Devolver a pendiente",cancel:"Cancelar"};
+ const options:Action[]=status==="pending"?["block","cancel"]
+  :status==="blocked"?["resume","cancel"]
+  :(status==="completed"||status==="failed")?["resume","cancel"]
+  :[];
+ const labels:Record<Action,string>={
+  block:"Bloquear",
+  resume:status==="completed"||status==="failed"?"Volver a pendiente":"Devolver a pendiente",
+  cancel:"Cancelar",
+ };
  async function applyAction(){
   if(!action)return;
   const key=requestKey||crypto.randomUUID();
