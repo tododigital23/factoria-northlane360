@@ -141,7 +141,10 @@ def test_ai_motor_http_get_post():
             "updated_at": "2026-12-03T12:00:00+00:00",
         }
         r = c.post(f"/v1/me/organizations/{ORG}/ai-motor", json={"enabled": True})
-        assert r.status_code == 200 and r.json()["enabled"] is True and r.json()["changed"] is True
+        assert r.status_code == 200
+        body = r.json()
+        assert body["enabled"] is True and body["changed"] is True and body["available"] is True
+        assert "updated_at" in body  # la UI de Gestionar empresa lo exige para confirmar
         assert c.post(f"/v1/me/organizations/{ORG}/ai-motor", json={"enabled": False}).json()["enabled"] is False
         for bad in ({}, {"enabled": "si"}, {"enabled": 1}, {"enabled": True, "x": 1}):
             assert c.post(f"/v1/me/organizations/{ORG}/ai-motor", json=bad).status_code == 422

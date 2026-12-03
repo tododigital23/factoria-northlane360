@@ -446,6 +446,11 @@ def set_ai_motor(organization_id:UUID,body:AiMotorBody,authorization:str|None=He
   _require(cur,'ai_motor')
   cur.execute('SELECT eliot.owner_set_organization_ai_motor(%s,%s)',(organization_id,body.enabled))
   row=cur.fetchone();data=row[0] if row else None
-  if not isinstance(data,dict) or data.get('enabled') is not body.enabled or data.get('organization_id')!=str(organization_id):
+  if not isinstance(data,dict) or data.get('enabled') is not body.enabled or str(data.get('organization_id'))!=str(organization_id):
    raise HTTPException(503,'AI motor change unconfirmed')
- return {'organization_id':str(organization_id),'available':True,'enabled':body.enabled,'changed':data.get('changed') is True}
+  # Misma forma que GET: la UI exige updated_at (null o ISO) para confirmar el cambio.
+  cur.execute('SELECT eliot.my_organization_ai_motor(%s)',(organization_id,))
+  view=cur.fetchone();meta=view[0] if view else None
+  updated=meta.get('updated_at') if isinstance(meta,dict) else None
+ return {'organization_id':str(organization_id),'available':True,'enabled':body.enabled,
+         'updated_at':updated,'changed':data.get('changed') is True}

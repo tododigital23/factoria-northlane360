@@ -127,7 +127,7 @@ export const ROUTINE_TEMPLATES:{department:string;title:string;instructions:stri
 export type AiMotorState={organization_id:string;available:boolean;enabled:boolean;updated_at:string|null;changed?:boolean};
 export function validAiMotorState(raw:unknown,org:string):raw is AiMotorState{
  return obj(raw)&&raw.organization_id===org&&typeof raw.available==="boolean"&&typeof raw.enabled==="boolean"
-  &&(raw.updated_at===null||(typeof raw.updated_at==="string"&&Number.isFinite(Date.parse(raw.updated_at))))
+  &&(raw.updated_at===undefined||raw.updated_at===null||(typeof raw.updated_at==="string"&&Number.isFinite(Date.parse(raw.updated_at))))
   &&!(raw.enabled&&!raw.available)&&(raw.changed===undefined||typeof raw.changed==="boolean");
 }
 
