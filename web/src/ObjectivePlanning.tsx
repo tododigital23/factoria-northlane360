@@ -2,7 +2,9 @@ import {useEffect,useRef,useState} from 'react';
 import {useAuth0} from "./auth";
 import './ObjectivePlanning.css';
 import {ObjectiveProposal} from './ObjectiveProposal';
-import {API_ROOT} from "./holdingApi";
+import {API_ROOT,HOLDING_URL} from "./holdingApi";
+import {loadMemory,saveMemory} from "./office/officeApi";
+import type {MemoryItem} from "./office/officeModel";
 
 type Department={id:string;name:string};
 type Worker={id:string;name:string;department_id:string;state:string};
@@ -22,13 +24,37 @@ const sourceLabel=(s:Source)=>sourceKind(s)==='database'
  ?`Base de datos · ${s.label||s.repository.replace(/^company-db\//,'')}`
  :`${s.repository} · ${s.ref}`;
 
-const STORE_STEPS: {title:string;path:string;deliverable:string;acceptance:string}[]=[
+type StoreStep={title:string;path:string;deliverable:string;acceptance:string};
+const STORE_STEPS_BASE:StoreStep[]=[
  {title:'Verificar pedidos',path:'docs/ops/pedidos.md',deliverable:'Revisar pedidos atascados o cobros fallidos y proponer siguiente acción.',acceptance:'Cada pedido citado indica estado, urgencia y qué hacer a continuación.'},
  {title:'Gestionar problemas',path:'docs/ops/problemas.md',deliverable:'Listar incidencias abiertas de la tienda y priorizar las críticas.',acceptance:'Cada problema tiene prioridad y criterio para darlo por cerrado.'},
  {title:'Atender chats',path:'docs/ops/chats.md',deliverable:'Identificar chats o mensajes pendientes y asignar respuesta.',acceptance:'Cada hilo pendiente tiene responsable y plazo de respuesta.'},
  {title:'Reporte diario',path:'docs/ops/reporte-diario.md',deliverable:'Definir el reporte diario de la tienda (ventas, pedidos, incidencias).',acceptance:'El reporte indica qué cifras incluye, a qué hora sale y por qué canal.'},
  {title:'Mejora continua',path:'docs/ops/mejora-continua.md',deliverable:'Proponer mejoras del sistema y rutinas diarias de la tienda.',acceptance:'Cada mejora indica impacto esperado y cómo comprobarlo al día siguiente.'},
 ];
+
+/** Adapta los pasos operativos al objetivo (créditos, categorías, APIs…) sin inventar rutas nuevas. */
+function storeStepsFor(objective:string):StoreStep[]{
+ const t=objective.toLocaleLowerCase('es');
+ const credit=/cr[eé]dito|activar cuentas|categor[ií]a|temas?|api|backup|copia|telegram|manager|gasto/.test(t);
+ if(!credit)return STORE_STEPS_BASE;
+ return [
+  {title:'Monitorear ventas de créditos',path:'docs/ops/pedidos.md',deliverable:'Revisar ventas y cobros de créditos (cuentas a activar) e incidencias de pago.',acceptance:'Cada venta o cobro citado indica estado, urgencia y siguiente acción.'},
+  {title:'Vigilar APIs e incidencias',path:'docs/ops/problemas.md',deliverable:'Comprobar que las APIs envían bien los datos y listar fallos abiertos a priorizar.',acceptance:'Cada incidencia tiene prioridad, impacto en créditos/activaciones y criterio de cierre.'},
+  {title:'Usuarios nuevos y atención',path:'docs/ops/chats.md',deliverable:'Avisar de usuarios nuevos y tickets/chats pendientes de respuesta.',acceptance:'Cada usuario o hilo pendiente tiene responsable y plazo.'},
+  {title:'Reporte de ventas y gastos',path:'docs/ops/reporte-diario.md',deliverable:'Definir el reporte diario: ventas de créditos, compras de managers y gastos.',acceptance:'El reporte indica cifras, hora, canal (p. ej. Telegram) y qué incluye de managers.'},
+  {title:'Categorías, temas y backups',path:'docs/ops/mejora-continua.md',deliverable:'Activar categorías/temas en los días que toquen y proponer copias de seguridad a Telegram.',acceptance:'Cada acción indica cuándo se activa, cómo se comprueba y dónde va el backup.'},
+ ];
+}
+
+function memoryObjective(items:{key:string;content:string}[]):string{
+ const prefer=['value_proposition','products','faq','audience'];
+ for(const key of prefer){
+  const hit=items.find(i=>i.key===key&&i.content.trim().length>=10);
+  if(hit)return hit.content.trim().slice(0,400);
+ }
+ return '';
+}
 
 function validResult(raw:unknown,org:string,body:Payload):raw is Result{
  if(!object(raw)||raw.organization_id!==org||raw.request_key!==body.request_key||!uuid(raw.mission_id)||raw.atomic_save!==true||
@@ -57,6 +83,8 @@ export function ObjectivePlanning({companyId,role,onSaved}:{companyId:string;rol
  return role==='owner'&&uuid(companyId)?<PlanningForm key={companyId+':'+role} companyId={companyId} onSaved={onSaved}/>:null;
 }
 
+type Sibling={organization_id:string;name:string};
+
 function PlanningForm({companyId,onSaved}:{companyId:string;onSaved:()=>void}){
  const {getAccessTokenSilently}=useAuth0();
  const [context,setContext]=useState<Context|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(true);
@@ -65,12 +93,14 @@ function PlanningForm({companyId,onSaved}:{companyId:string;onSaved:()=>void}){
  const [sourceIndex,setSourceIndex]=useState(''),[documents,setDocuments]=useState<Document[]>([]),[result,setResult]=useState<Result|null>(null);
  const [locked,setLocked]=useState(false),attempt=useRef<Payload|null>(null),active=useRef(true),inFlight=useRef(false),abort=useRef(new AbortController());
  const docsLoaded=useRef(false);
+ const [memoryHint,setMemoryHint]=useState(''),[siblings,setSiblings]=useState<Sibling[]>([]),[learnBusy,setLearnBusy]=useState(false),[learnNote,setLearnNote]=useState('');
  const base=api+encodeURIComponent(companyId),source=context?.sources[Number(sourceIndex)];
  useEffect(()=>{
   active.current=true;const controller=new AbortController();abort.current=controller;
   async function load(){try{
    const token=await getAccessTokenSilently({authorizationParams:{audience:'https://api.eliot.internal',scope:'read:tasks'}});
    if(controller.signal.aborted)return;
+   const tokenGetter=async()=>String(await getAccessTokenSilently({authorizationParams:{audience:'https://api.eliot.internal',scope:'read:tasks'}}));
    const responses=await Promise.all(['execution/objective-planning','departments','workers','connectors'].map(path=>fetch(base+'/'+path,{headers:{Authorization:'Bearer '+token},signal:controller.signal})));
    if(responses.slice(0,3).some(r=>!r.ok))throw Error();
    const [cap,depts,workers]:unknown[]=await Promise.all(responses.slice(0,3).map(r=>r.json()));
@@ -88,8 +118,33 @@ function PlanningForm({companyId,onSaved}:{companyId:string;onSaved:()=>void}){
      sources=[{kind:'database',repository:'company-db/'+slug,ref:'live',prefix:'docs/ops/',label:row.label.trim().slice(0,80)},...sources];
     }
    }
+   const mem=await loadMemory(companyId,tokenGetter,controller.signal);
+   let learned='';
+   if(mem.state==='ready'){
+    learned=memoryObjective(mem.data);
+    const filled=mem.data.filter(i=>i.content.trim()).length;
+    if(filled)setMemoryHint(`Freddy ya tiene ${filled} skills de esta empresa en memoria.`);
+   }
+   try{
+    const h=await fetch(HOLDING_URL,{headers:{Authorization:'Bearer '+token},signal:controller.signal});
+    if(h.ok){
+     const raw:unknown=await h.json();
+     if(object(raw)&&Array.isArray(raw.holdings)){
+      const companies:Sibling[]=[];
+      for(const hold of raw.holdings){
+       if(!object(hold)||!Array.isArray(hold.companies))continue;
+       for(const c of hold.companies){
+        if(object(c)&&typeof c.organization_id==='string'&&c.organization_id!==companyId&&typeof c.name==='string')
+         companies.push({organization_id:c.organization_id,name:c.name});
+       }
+      }
+      if(active.current)setSiblings(companies);
+     }
+    }
+   }catch{/* holding opcional */}
    if(active.current){
     setContext({enabled:cap.enabled,generative:cap.generative_proposal_available===true,departments:depts as Department[],workers:workers as Worker[],sources});
+    if(learned)setObjective(prev=>prev.trim()?prev:learned);
     const prefer=sources.findIndex(s=>sourceKind(s)==='database');
     if(prefer>=0)setSourceIndex(String(prefer));
     else if(sources.length===1)setSourceIndex('0');
@@ -104,7 +159,8 @@ function PlanningForm({companyId,onSaved}:{companyId:string;onSaved:()=>void}){
   const depts=context?.departments||[];
   const workers=context?.workers||[];
   if(db){
-   setSteps(STORE_STEPS.map(row=>fillActors({...empty(),title:row.title,deliverable:row.deliverable,acceptance:row.acceptance,document:row.path},depts,workers)));
+   const rows=storeStepsFor(objective);
+   setSteps(rows.map(row=>fillActors({...empty(),title:row.title,deliverable:row.deliverable,acceptance:row.acceptance,document:row.path},depts,workers)));
   }else{
    setSteps([
     fillActors({...empty(),title:'Diagnóstico documental',deliverable:'Identificar hechos, carencias y riesgos relacionados con el objetivo.',acceptance:'Cada hallazgo distingue evidencia documentada de información no disponible.'},depts,workers),
@@ -112,6 +168,42 @@ function PlanningForm({companyId,onSaved}:{companyId:string;onSaved:()=>void}){
    ]);
   }
   setGenerative(false);setConfirmed(false);setError('');docsLoaded.current=false;
+ }
+ async function learnFrom(sibling:Sibling){
+  if(learnBusy||locked)return;setLearnBusy(true);setLearnNote('');setError('');
+  try{
+   const tokenGetter=async()=>String(await getAccessTokenSilently({authorizationParams:{audience:'https://api.eliot.internal',scope:'read:tasks create:tasks'}}));
+   const mem=await loadMemory(sibling.organization_id,tokenGetter,abort.current.signal);
+   if(mem.state!=='ready'||!mem.data.some(i=>i.content.trim())){
+    setLearnNote(`«${sibling.name}» aún no tiene skills en memoria para copiar.`);
+    return;
+   }
+   const keys=mem.data.filter((i):i is MemoryItem=>!!i.content.trim());
+   let copied=0;
+   for(const item of keys){
+    const r=await saveMemory(companyId,item.key,item.content.slice(0,2000),tokenGetter,abort.current.signal);
+    if(r.ok)copied++;
+   }
+   const text=memoryObjective(keys);
+   if(text)setObjective(text);
+   setMemoryHint(`Copiado de «${sibling.name}»: ${copied} skills. Freddy las usará en esta empresa.`);
+   let drafted=false;
+   // Con fuente ya elegida, arma el borrador adaptado al objetivo copiado.
+   if(copied&&text&&sourceIndex!==''&&source&&sourceKind(source)==='database'){
+    const depts=context?.departments||[];
+    const workers=context?.workers||[];
+    const rows=storeStepsFor(text);
+    setSteps(rows.map(row=>fillActors({...empty(),title:row.title,deliverable:row.deliverable,acceptance:row.acceptance,document:row.path},depts,workers)));
+    setGenerative(false);setConfirmed(false);docsLoaded.current=false;
+    drafted=true;
+   }
+   setLearnNote(copied
+    ?(drafted
+     ?`Listo: ${copied} skills de «${sibling.name}» y borrador de pasos listo para revisar.`
+     :`Listo: ${copied} skills de «${sibling.name}» aplicadas. Elige la fuente y prepara la propuesta.`)
+    :'No se pudo guardar la memoria en esta empresa.');
+  }catch{setLearnNote('No se pudo leer la memoria de la otra empresa.');}
+  finally{setLearnBusy(false);}
  }
  async function listDocuments(autoAssign=true){
   if(!source||sourceIndex===''||busy||locked)return;setBusy(true);setError('');
@@ -128,10 +220,11 @@ function PlanningForm({companyId,onSaved}:{companyId:string;onSaved:()=>void}){
     setDocuments(docs);
     docsLoaded.current=true;
     if(autoAssign&&docs.length){
+     const presets=storeStepsFor(objective);
      setSteps(v=>v.map((s,i)=>{
-      const preferred=STORE_STEPS.find(x=>x.title===s.title)?.path;
+      const preferred=presets.find(x=>x.title===s.title)?.path;
       const doc=docs.find(d=>d.path===preferred)||docs[i%docs.length];
-      const preset=STORE_STEPS.find(x=>x.path===doc.path);
+      const preset=presets.find(x=>x.path===doc.path)||presets.find(x=>x.title===s.title);
       return fillActors({
        ...s,
        document:doc.path,
@@ -195,6 +288,10 @@ function PlanningForm({companyId,onSaved}:{companyId:string;onSaved:()=>void}){
     throw Error(detail||('El servidor rechazó el guardado ('+response.status+'). Reintenta la misma solicitud tras actualizar.'));
    }
    if(!validResult(raw,companyId,body))throw Error('La respuesta del guardado no es válida. Consulta el seguimiento antes de crear otro plan.');
+   try{
+    const tokenGetter=async()=>String(await getAccessTokenSilently({authorizationParams:{audience:'https://api.eliot.internal',scope:'read:tasks create:tasks'}}));
+    await saveMemory(companyId,'value_proposition',body.objective.slice(0,2000),tokenGetter,abort.current.signal);
+   }catch{/* memoria best-effort */}
    if(active.current){setResult(raw);onSaved();}
   }catch(e){
    if(active.current){
@@ -208,14 +305,26 @@ function PlanningForm({companyId,onSaved}:{companyId:string;onSaved:()=>void}){
  }
  return <section className="objective-planning" aria-label="Planificar un objetivo con Freddy">
   <h2>Planificar un objetivo con Freddy</h2>
-  <p>Propuesta editable. Con base de datos de la empresa usa áreas operativas (pedidos, problemas, chats, reporte); con GitHub, documentos del repositorio. Guardar crea tareas, planes y una misión sin iniciar ejecuciones.</p>
+  <p>Propuesta editable. Con base de datos usa áreas operativas; si el objetivo habla de créditos, categorías, APIs o Telegram, los pasos se adaptan solos. Guardar crea tareas y misión sin ejecutar, y deja el objetivo en la memoria de la empresa para la próxima vez.</p>
   {busy&&!context&&<p role="status">Comprobando planificación y responsables…</p>}
   {context&&!context.enabled&&<p role="status">El almacenamiento necesario no está disponible. No se puede guardar una propuesta.</p>}
   {context?.enabled&&context.sources.length===0&&<p role="status">Esta empresa no tiene fuente autorizada. Conecta su base de datos en Hosting o configura un repositorio GitHub.</p>}
   {error&&<p role="alert">{error}</p>}
+  {memoryHint&&<p role="status">{memoryHint}</p>}
+  {context?.enabled&&!result&&siblings.length>0&&steps.length===0&&(
+   <div className="objective-learn" role="group" aria-label="Aprender de otra empresa">
+    <p>Si ya configuraste otra empresa del holding, Freddy puede copiar sus skills aquí:</p>
+    <ul>{siblings.slice(0,5).map(s=><li key={s.organization_id}>
+     <button type="button" className="campus-ghost" disabled={busy||locked||learnBusy} onClick={()=>void learnFrom(s)}>
+      {learnBusy?'Copiando…':`Usar lo aprendido de «${s.name}»`}
+     </button>
+    </li>)}</ul>
+    {learnNote&&<p role="status">{learnNote}</p>}
+   </div>
+  )}
   {context?.enabled&&!result&&<>
    <fieldset disabled={busy||locked}>
-    <label>Objetivo de la empresa<textarea maxLength={400} value={objective} onChange={e=>{setObjective(e.target.value);setConfirmed(false);}}/></label>
+    <label>Objetivo de la empresa<textarea maxLength={400} value={objective} onChange={e=>{setObjective(e.target.value);setConfirmed(false);}} placeholder="Ej.: monitorizar ventas de créditos, activar categorías, avisar usuarios nuevos, APIs y backups a Telegram"/></label>
     {context.sources.length>0&&<label>Fuente autorizada<select value={sourceIndex} onChange={e=>{setSourceIndex(e.target.value);setDocuments([]);docsLoaded.current=false;setSteps(v=>v.map(s=>({...s,document:''})));setConfirmed(false);}} disabled={locked}><option value="">Seleccionar fuente</option>{context.sources.map((s,i)=><option key={s.repository} value={i}>{sourceLabel(s)}</option>)}</select></label>}
     {steps.length===0&&<button type="button" disabled={objective.trim().length<10||sourceIndex===''} onClick={propose}>Preparar propuesta guiada</button>}
     {steps.length===0&&context.generative&&<ObjectiveProposal companyId={companyId} objective={objective} onBusy={setBusy} onProposed={rows=>{setSteps(rows.map(s=>fillActors({...empty(),...s},context.departments,context.workers)));setGenerative(true);setConfirmed(false);docsLoaded.current=false;}}/>}

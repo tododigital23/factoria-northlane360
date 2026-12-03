@@ -58,10 +58,8 @@ class ProposedPlan(StrictRequest):
 
 
 def enabled(org):
-    return (os.getenv('ELIOT_OPENAI_ENABLED') == 'true' and bool(os.getenv('OPENAI_API_KEY'))
-            and os.getenv('ELIOT_OPENAI_MODEL', 'gpt-6-luna') in MODEL_ALLOWLIST
-            and str(org) in {s.strip() for s in os.getenv('ELIOT_OPENAI_ALLOWED_ORGANIZATIONS', '').split(',')}
-            and budget.enabled())
+    from app.eliot_analysis_executor import is_enabled_for
+    return is_enabled_for(str(org)) and budget.enabled()
 
 
 def unique_object(pairs):

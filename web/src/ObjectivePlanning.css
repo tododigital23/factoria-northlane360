@@ -11,5 +11,9 @@
 .objective-planning .objective-blockers{margin:1rem 0;padding:12px 14px;border:1px solid #e3b4b4;border-radius:10px;background:#fdf5f5;color:#8f1d1d}
 .objective-planning .objective-blockers ul{margin:.4rem 0 0;padding-left:1.2rem}
 .objective-planning .objective-blockers p{margin:0}
+.objective-planning .objective-learn{margin:1rem 0;padding:12px 14px;border:1px solid #34459c;border-radius:10px;background:#12162a}
+.objective-planning .objective-learn p{margin:0 0 .6rem}
+.objective-planning .objective-learn ul{margin:0;padding:0;list-style:none;display:grid;gap:.5rem}
+.objective-planning .objective-learn button{width:100%}
 .store-plan-dispatch{margin:.75rem 0;padding:12px 14px;border:1px solid #b7dfc3;border-radius:10px;background:#eef8f1}
 .store-plan-dispatch ol{margin:.4rem 0 0;padding-left:1.2rem}

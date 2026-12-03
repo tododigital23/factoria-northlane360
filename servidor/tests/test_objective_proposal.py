@@ -30,9 +30,12 @@ class Response:
 
 @pytest.fixture
 def configured(monkeypatch):
+    monkeypatch.setenv('ELIOT_ANALYSIS_EXECUTOR_ENABLED','true')
     monkeypatch.setenv('ELIOT_OPENAI_ENABLED','true');monkeypatch.setenv('OPENAI_API_KEY','fixture-secret')
     monkeypatch.setenv('ELIOT_OPENAI_MODEL','gpt-6-luna');monkeypatch.setenv('ELIOT_OPENAI_ALLOWED_ORGANIZATIONS',str(ORG))
     monkeypatch.setenv('ELIOT_DURABLE_MODEL_BUDGET_ENABLED','true')
+    # Sin BD en tests: is_enabled_for solo usa allowlist/plataforma.
+    monkeypatch.setattr('app.eliot_analysis_executor._db_motor_enabled', lambda _org: False)
 
 
 @pytest.mark.parametrize('body',[{**BODY,'consent_openai':False},{**BODY,'consent_openai':1},{**BODY,'step_count':True},{**BODY,'step_count':6},{**BODY,'objective':' '*15},{**BODY,'worker_id':str(KEY)}])
