@@ -127,6 +127,7 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
   setBusy(true);setError("");setStatus("");
   try{
    const access=await token(true);
+   if(!access)throw Error("No hay sesión para generar el borrador.");
    await ensurePending(access);
    // Siempre pedir autorización fresca (o reutilizar solo la vigente del servidor).
    // No confiar en approval en memoria tras un fallo de claim.
