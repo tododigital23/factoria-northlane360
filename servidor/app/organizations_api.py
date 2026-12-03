@@ -1096,6 +1096,11 @@ class AnalysisDraftRevocationRequest(BaseModel):
 
 def _analysis_claim_conflict_es(exc) -> str:
     raw = str(exc).split("\n", 1)[0].strip().lower()
+    if "durable execution" in raw:
+        return (
+            "Esta tarea tiene un trabajo documental en cola o a medias. "
+            "Cancélalo en Avanzado (o espera) y reintenta el borrador por título."
+        )
     if "worker is not available" in raw or "must be available" in raw:
         return "El responsable no está idle. Actívalo en Trabajadores IA y reintenta."
     if "not pending" in raw or "assigned to selected" in raw:
@@ -1308,6 +1313,9 @@ def execute_approved_analysis(
         raise HTTPException(status_code=403,detail="No autorizado para ejecutar el análisis") from None
     except (psycopg.errors.InvalidParameterValue,psycopg.errors.UniqueViolation) as exc:
         raise HTTPException(status_code=409,detail=_analysis_claim_conflict_es(exc)) from None
+    except psycopg.errors.ObjectNotInPrerequisiteState as exc:
+        # 55000: p. ej. "Task has a durable execution" del trigger 025.
+        raise HTTPException(status_code=409,detail=_analysis_claim_conflict_es(exc)) from None
     except psycopg.errors.UndefinedFunction:
         raise HTTPException(
             status_code=503,
@@ -1316,6 +1324,8 @@ def execute_approved_analysis(
     except (psycopg.Error,OSError,RuntimeError) as exc:
         hint=str(exc).split("\n",1)[0].strip()[:160]
         print("analysis claim FALLÓ:", type(exc).__name__, hint, flush=True)
+        if "durable execution" in hint.lower():
+            raise HTTPException(status_code=409,detail=_analysis_claim_conflict_es(exc)) from None
         raise HTTPException(
             status_code=503,
             detail=("No se pudo reservar el borrador"

@@ -140,6 +140,22 @@ def test_claim_conflict_never_calls_model():
     provider.assert_not_called()
     assert "approval revoked" not in res.text.lower()
 
+def test_claim_durable_execution_is_spanish_409():
+    import psycopg
+    a,b,c,d=jwt_context()
+    with a,b as jwks,c,d, \
+      patch("app.eliot_analysis_executor.drafts_available_for",return_value=True), \
+      patch("app.eliot_analysis_executor.is_enabled_for",return_value=True), \
+      patch("app.eliot_analysis_executor.generate_draft") as provider, \
+      patch("app.organizations_api.db_params",return_value={"host":"test"}), \
+      patch("app.organizations_api.psycopg.connect",
+        side_effect=psycopg.errors.ObjectNotInPrerequisiteState("Task has a durable execution")):
+        jwks.return_value.get_signing_key_from_jwt.return_value.key="key"
+        res=client.post(URL,json=BODY,headers=AUTH)
+    assert res.status_code==409
+    assert "documental" in res.json()["detail"].lower()
+    provider.assert_not_called()
+
 def test_result_history_is_scoped_read_only():
     now=datetime(2026,10,28,tzinfo=timezone.utc)
     conn,cur=db_connection(rows=[(UUID(RUN),"completed","Borrador",None,now,now)])
