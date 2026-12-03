@@ -24,17 +24,23 @@ MAX_DB_CHARS = 8000
 
 
 def _db_motor_enabled(organization_id: str) -> bool:
-    """Flag por empresa en BD (044). Sin migración o sin fila = apagado. Fallos = apagado."""
+    """Flag por empresa (044). Usa la función SECURITY DEFINER: la tabla tiene RLS
+    solo para migrator; un SELECT directo vía DATABASE_URL devolvía siempre apagado
+    aunque el interruptor en Gestionar empresa estuviera ON.
+    """
     try:
         from app.eliot_store_feed import _admin_connect
         conn = _admin_connect()
         if conn is not None:
             try:
-                found = conn.execute("SELECT to_regclass('eliot.organization_ai_motor')").fetchone()
+                found = conn.execute(
+                    "SELECT to_regprocedure(%s)",
+                    ("eliot.organization_ai_motor_enabled(uuid)",),
+                ).fetchone()
                 if not found or not found[0]:
                     return False
                 row = conn.execute(
-                    "SELECT enabled FROM eliot.organization_ai_motor WHERE organization_id=%s",
+                    "SELECT eliot.organization_ai_motor_enabled(%s::uuid)",
                     (organization_id,),
                 ).fetchone()
                 return bool(row and row[0] is True)
@@ -55,15 +61,19 @@ def _db_motor_enabled(organization_id: str) -> bool:
         return False
 
 
-def is_enabled_for(organization_id: str) -> bool:
-    """Plataforma OK (Railway) y (flag BD o allowlist env de compatibilidad)."""
-    platform = (
+def platform_ready() -> bool:
+    """Keys OpenAI / ejecutor en el entorno (Railway)."""
+    return (
         os.getenv("ELIOT_ANALYSIS_EXECUTOR_ENABLED") == "true"
         and os.getenv("ELIOT_OPENAI_ENABLED") == "true"
         and bool(os.getenv("OPENAI_API_KEY"))
         and os.getenv("ELIOT_OPENAI_MODEL", "gpt-6-luna") in MODEL_ALLOWLIST
     )
-    if not platform:
+
+
+def is_enabled_for(organization_id: str) -> bool:
+    """Plataforma OK (Railway) y (flag BD o allowlist env de compatibilidad)."""
+    if not platform_ready():
         return False
     allowed = {
         part.strip() for part in os.getenv("ELIOT_OPENAI_ALLOWED_ORGANIZATIONS", "").split(",")
@@ -72,6 +82,41 @@ def is_enabled_for(organization_id: str) -> bool:
     if organization_id in allowed:
         return True
     return _db_motor_enabled(organization_id)
+
+
+def drafts_available_for(organization_id: str) -> bool:
+    """Borradores de tarea: OpenAI (Motor IA) o Anthropic de Freddy."""
+    return is_enabled_for(organization_id) or freddy_draft_available()
+
+
+def capability_for(organization_id: str) -> dict:
+    """Estado legible para la UI (no expone secretos)."""
+    motor = _db_motor_enabled(organization_id)
+    platform = platform_ready()
+    allowlisted = organization_id in {
+        part.strip() for part in os.getenv("ELIOT_OPENAI_ALLOWED_ORGANIZATIONS", "").split(",")
+        if part.strip()
+    }
+    openai_ok = platform and (allowlisted or motor)
+    freddy = freddy_draft_available()
+    enabled = openai_ok or freddy
+    if enabled:
+        reason = "ok"
+    elif not motor and not allowlisted and not freddy:
+        reason = "motor_off"
+    elif not platform and motor:
+        reason = "platform_openai_missing"
+    elif not platform and not freddy:
+        reason = "platform_openai_missing"
+    else:
+        reason = "disabled"
+    return {
+        "enabled": enabled,
+        "motor_enabled": motor,
+        "platform_ready": platform,
+        "freddy_draft": freddy,
+        "reason": reason,
+    }
 
 
 def freddy_draft_available() -> bool:

@@ -39,6 +39,26 @@ def test_executor_enabled_via_db_flag_without_allowlist():
         assert engine.is_enabled_for(str(ORG)) is True
 
 
+def test_db_motor_uses_security_definer_not_rls_table_select():
+    """Regression: SELECT directo a organization_ai_motor falla con RLS; hay que usar la función."""
+    conn = MagicMock()
+    results = iter([
+        ("eliot.organization_ai_motor_enabled(uuid)",),
+        (True,),
+    ])
+    def execute(sql, params=None):
+        cur = MagicMock()
+        cur.fetchone.return_value = next(results)
+        return cur
+    conn.execute.side_effect = execute
+    with patch("app.eliot_store_feed._admin_connect", return_value=conn):
+        assert engine._db_motor_enabled(str(ORG)) is True
+    sqls = [c.args[0] for c in conn.execute.call_args_list]
+    assert any("organization_ai_motor_enabled" in s for s in sqls)
+    assert not any("FROM eliot.organization_ai_motor WHERE" in s for s in sqls)
+    conn.close.assert_called_once()
+
+
 def test_executor_db_off_and_empty_allowlist_blocks():
     with patch.dict("os.environ", platform_env(), clear=True), \
          patch.object(engine, "_db_motor_enabled", return_value=False), \

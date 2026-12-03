@@ -44,7 +44,7 @@ def test_bad_payload_and_uuid_rejected():
 def test_executor_disabled_fails_before_db_or_provider():
     a,b,c,d=jwt_context()
     with a,b as jwks,c,d, \
-      patch("app.eliot_analysis_executor.is_enabled_for",return_value=False), \
+      patch("app.eliot_analysis_executor.drafts_available_for",return_value=False), \
       patch("app.organizations_api.psycopg.connect") as db, \
       patch("app.eliot_analysis_executor.generate_draft") as provider:
         jwks.return_value.get_signing_key_from_jwt.return_value.key="key"
@@ -56,7 +56,7 @@ def test_executor_disabled_fails_before_db_or_provider():
 def test_read_only_scope_cannot_execute():
     a,b,c,d=jwt_context("read:tasks")
     with a,b as jwks,c,d, \
-      patch("app.eliot_analysis_executor.is_enabled_for",return_value=True), \
+      patch("app.eliot_analysis_executor.drafts_available_for",return_value=True), \
       patch("app.organizations_api.psycopg.connect") as db:
         jwks.return_value.get_signing_key_from_jwt.return_value.key="key"
         res=client.post(URL,json=BODY,headers=AUTH)
@@ -69,6 +69,7 @@ def test_owner_claims_generates_once_and_finishes():
     a,b,c,d=jwt_context()
     report="Borrador basado únicamente en el título de la tarea."
     with a,b as jwks,c,d, \
+       patch("app.eliot_analysis_executor.drafts_available_for",return_value=True), \
        patch("app.eliot_analysis_executor.is_enabled_for",return_value=True), \
        patch("app.eliot_analysis_executor.generate_draft",return_value=(report,None)) as provider, \
        patch("app.organizations_api.db_params",return_value={"host":"test"}), \
@@ -89,6 +90,7 @@ def test_duplicate_key_does_not_call_provider():
     claim,cur=db_connection((UUID(RUN),False,"completed","Review docs"))
     a,b,c,d=jwt_context()
     with a,b as jwks,c,d, \
+      patch("app.eliot_analysis_executor.drafts_available_for",return_value=True), \
       patch("app.eliot_analysis_executor.is_enabled_for",return_value=True), \
       patch("app.eliot_analysis_executor.generate_draft") as provider, \
       patch("app.organizations_api.db_params",return_value={"host":"test"}), \
@@ -106,6 +108,7 @@ def test_model_failure_persisted_as_failed():
     finish,finish_cur=db_connection(("failed",))
     a,b,c,d=jwt_context()
     with a,b as jwks,c,d, \
+      patch("app.eliot_analysis_executor.drafts_available_for",return_value=True), \
       patch("app.eliot_analysis_executor.is_enabled_for",return_value=True), \
       patch("app.eliot_analysis_executor.generate_draft",return_value=(None,"rate_limited")), \
       patch("app.organizations_api.db_params",return_value={"host":"test"}), \
@@ -120,6 +123,7 @@ def test_claim_conflict_never_calls_model():
     import psycopg
     a,b,c,d=jwt_context()
     with a,b as jwks,c,d, \
+      patch("app.eliot_analysis_executor.drafts_available_for",return_value=True), \
       patch("app.eliot_analysis_executor.is_enabled_for",return_value=True), \
       patch("app.eliot_analysis_executor.generate_draft") as provider, \
       patch("app.organizations_api.db_params",return_value={"host":"test"}), \
@@ -146,22 +150,24 @@ def test_result_history_is_scoped_read_only():
 
 def test_capability_status_owner_only_and_no_provider_call():
     connection,cur=db_connection(rows=[(UUID(ORG),"owner")])
+    cap={"enabled":True,"motor_enabled":True,"platform_ready":True,"freddy_draft":False,"reason":"ok"}
     with patch("app.organizations_api.verified_identity",return_value="issuer|owner"), \
-         patch("app.eliot_analysis_executor.is_enabled_for",return_value=True), \
+         patch("app.eliot_analysis_executor.capability_for",return_value=cap), \
          patch("app.eliot_analysis_executor.generate_draft") as provider, \
          patch("app.organizations_api.db_params",return_value={"host":"test"}), \
          patch("app.organizations_api.psycopg.connect",return_value=connection):
         res=client.get(f"/v1/me/organizations/{ORG}/execution/analysis-capability",headers=AUTH)
     assert res.status_code==200
-    assert res.json()["enabled"] is True
-    assert res.json()["external_tools_enabled"] is False
-    assert res.json()["source_scope"]=="task_title_only"
+    body=res.json()
+    assert body["enabled"] is True and body["motor_enabled"] is True and body["reason"]=="ok"
+    assert body["external_tools_enabled"] is False
+    assert body["source_scope"]=="task_title_only"
     provider.assert_not_called()
 
 def test_capability_does_not_leak_to_other_company_or_nonowner():
     connection,cur=db_connection(rows=[(UUID(ORG),"member")])
     with patch("app.organizations_api.verified_identity",return_value="issuer|member"), \
-         patch("app.eliot_analysis_executor.is_enabled_for",return_value=True), \
+         patch("app.eliot_analysis_executor.capability_for",return_value={"enabled":True}), \
          patch("app.organizations_api.db_params",return_value={"host":"test"}), \
          patch("app.organizations_api.psycopg.connect",return_value=connection):
         res=client.get(f"/v1/me/organizations/{ORG}/execution/analysis-capability",headers=AUTH)

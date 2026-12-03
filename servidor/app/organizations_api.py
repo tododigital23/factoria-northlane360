@@ -1249,9 +1249,11 @@ def execute_approved_analysis(
     organization_id: UUID,task_id: UUID,body: AnalysisRunRequest,
     authorization: str | None = Header(default=None),
 ):
-    from app.eliot_analysis_executor import is_enabled_for, generate_draft
+    from app.eliot_analysis_executor import (
+        drafts_available_for, generate_draft, generate_draft_anthropic, is_enabled_for,
+    )
     subject = _require_approval_scope(authorization)
-    if not is_enabled_for(str(organization_id)):
+    if not drafts_available_for(str(organization_id)):
         raise HTTPException(status_code=503,detail="Bounded analysis executor is disabled for this company")
     from app import eliot_break
     eliot_break.require_working(subject, organization_id)
@@ -1285,9 +1287,12 @@ def execute_approved_analysis(
 
     # No locks or DB transactions held over a slow network provider request.
     from app.eliot_durable_budget import enabled as durable_enabled
-    draft,reason=generate_draft(str(organization_id),title,**(
-        {"verified_subject":subject,"request_key":body.request_key} if durable_enabled() else {}
-    ))
+    if is_enabled_for(str(organization_id)):
+        draft,reason=generate_draft(str(organization_id),title,**(
+            {"verified_subject":subject,"request_key":body.request_key} if durable_enabled() else {}
+        ))
+    else:
+        draft,reason=generate_draft_anthropic(str(organization_id),title)
     outcome="completed" if draft is not None else "failed"
     failure=None if draft is not None else (reason or "internal_error")
     try:
@@ -1343,7 +1348,7 @@ def analysis_capability_status(
     authorization: str | None = Header(default=None),
 ):
     """Read-only owner gate, no model request. Never exposes provider secrets."""
-    from app.eliot_analysis_executor import is_enabled_for
+    from app.eliot_analysis_executor import capability_for
     subject=verified_identity(authorization)
     try:
         with psycopg.connect(**db_params()) as conn:
@@ -1359,8 +1364,13 @@ def analysis_capability_status(
             raise HTTPException(status_code=404,detail="Organization not available")
         if company[1]!="owner":
             raise HTTPException(status_code=403,detail="Owner only")
+        cap=capability_for(str(organization_id))
         return {"organization_id":str(organization_id),
-                "enabled":is_enabled_for(str(organization_id)),
+                "enabled":cap["enabled"],
+                "motor_enabled":cap["motor_enabled"],
+                "platform_ready":cap["platform_ready"],
+                "freddy_draft":cap["freddy_draft"],
+                "reason":cap["reason"],
                 "capability":"analysis_draft_v1",
                 "requires_fresh_approval":True,
                 "external_tools_enabled":False,
