@@ -125,11 +125,21 @@ def test_watchers_custom_usa_chat_y_activity(monkeypatch):
             "store_activity_log": {"id", "created_at", "resolved_at"},
         }.get(table, set())
     monkeypatch.setattr(store, "table_columns", cols)
-    monkeypatch.setattr(store, "_table_alive", lambda _u, t: t in ("chat_conversations", "store_activity_log"))
+    monkeypatch.setattr(store, "_table_alive", lambda _u, t: t in ("chat_conversations", "store_activity_log", "orders"))
     watchers = store._watchers_custom("mysql://u:p@h/db", "td")
     assert [w["id"] for w in watchers] == ["pedidos", "pagos", "fallos", "chats"]
     assert "chat_conversations" in watchers[-1]["sql"]
     assert "store_activity_log" in watchers[2]["sql"]
+
+
+def test_watchers_custom_con_orders_sin_status_sigue_vigilando(monkeypatch):
+    """Netplayer u otros: tabla orders sin columnas status/created_at estándar."""
+    monkeypatch.setattr(store, "table_columns", lambda _u, t: {"id", "user_id", "amount"} if t == "orders" else set())
+    monkeypatch.setattr(store, "_table_alive", lambda _u, t: t == "orders")
+    watchers = store._watchers_custom("mysql://u:p@h/db", "np")
+    assert any(w["id"] == "pedidos" for w in watchers)
+    assert "FROM orders" in watchers[0]["sql"]
+    assert store._queries_custom("mysql://u:p@h/db")["ventas"].lower().startswith("select count")
 
 
 def test_fetch_ventas_custom_parte_altas_y_renovaciones_por_cliente(monkeypatch):

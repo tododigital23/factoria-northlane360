@@ -128,7 +128,12 @@ def _snapshot_from_feed(feed: dict, path: str) -> str:
             elif rows:
                 chunks.append(_render_section(title, [", ".join(f"{k}={rows[k]}" for k in rows)]))
 
-    if agents_error and isinstance(feed.get("db_url"), str) and feed["db_url"]:
+    # Si Vigilancia queda vacía o con errores, enseña tablas/columnas de orders
+    # para que el borrador no invente WHMCS/Woo y el dueño vea el esquema real.
+    need_schema = agents_error or not (
+        summary and isinstance(summary.get("agentes"), list) and summary["agentes"]
+    )
+    if need_schema and isinstance(feed.get("db_url"), str) and feed["db_url"]:
         try:
             tables = cdb.list_mysql_tables(feed["db_url"])
         except Exception:
@@ -140,6 +145,16 @@ def _snapshot_from_feed(feed: dict, path: str) -> str:
                 "Tablas vistas en MySQL",
                 [f"{len(tables)} tablas; muestra: " + ", ".join(sample)],
             ))
+        try:
+            from app.eliot_store_feed import table_columns
+            cols = sorted(table_columns(feed["db_url"], "orders"))
+            if cols:
+                chunks.append(_render_section("Columnas de orders", [", ".join(cols[:60])]))
+            count_rows = cdb.run_select(feed["db_url"], "SELECT COUNT(*) AS n FROM orders")
+            if count_rows and isinstance(count_rows[0], dict) and count_rows[0].get("n") is not None:
+                chunks.append(_render_section("Conteo orders", [f"Filas: {count_rows[0].get('n')}"]))
+        except Exception:
+            pass
 
     if path == "docs/ops/mejora-continua.md":
         chunks.append(_render_section(

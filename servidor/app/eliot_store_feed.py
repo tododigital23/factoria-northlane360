@@ -95,10 +95,18 @@ def _watchers_custom(db_url: str, prefix: str) -> list[dict]:
     """Vigilantes según columnas reales de una tienda a medida."""
     p = prefix[:5]
     ocols = table_columns(db_url, "orders")
-    idf = _pick_col(ocols, "id", "order_id") or "id"
-    status = _pick_col(ocols, "status", "order_status", "state")
-    pay_status = _pick_col(ocols, "payment_status", "pay_status")
-    when = _pick_col(ocols, "created_at", "updated_at", "paid_at", "date")
+    idf = _pick_col(ocols, "id", "order_id", "pedido_id", "num", "number") or "id"
+    status = _pick_col(
+        ocols, "status", "order_status", "state", "estado", "order_state", "payment_state",
+    )
+    pay_status = _pick_col(
+        ocols, "payment_status", "pay_status", "pago_estado", "billing_status",
+    )
+    when = _pick_col(
+        ocols,
+        "created_at", "updated_at", "paid_at", "date", "order_date", "fecha",
+        "fecha_pedido", "created", "ts", "timestamp",
+    )
     out: list[dict] = []
 
     stuck_sql = None
@@ -110,7 +118,7 @@ def _watchers_custom(db_url: str, prefix: str) -> list[dict]:
     elif status and when:
         stuck_sql = (
             f"SELECT {idf} AS id FROM orders WHERE {status} IN "
-            f"('paid','processing','pagado','procesando','active','completado_pago') "
+            f"('paid','processing','pagado','procesando','active','completado_pago','pending','pendiente') "
             f"AND {status} NOT IN ('shipped','delivered','cancelled','canceled','refunded','failed','fallido') "
             f"AND {when} < (NOW() - INTERVAL 2 HOUR) ORDER BY {when} ASC LIMIT 20"
         )
@@ -120,6 +128,16 @@ def _watchers_custom(db_url: str, prefix: str) -> list[dict]:
             "nivel": "urgente", "clave": "pedidos_atascados", "ref_prefix": f"{p}-ORD-", "id_field": "id",
             "titulo": "Hay pedidos pagados sin completar",
             "propuesta": "Revisalos en el panel de la tienda y avisa a los clientes.",
+        })
+    elif _table_alive(db_url, "orders"):
+        # Esquema distinto (Netplayer u otros): al menos listar pedidos recientes.
+        order_by = when or idf
+        out.append({
+            "id": "pedidos", "nombre": "Vigilante de pedidos", "capacidad": "orders",
+            "sql": f"SELECT {idf} AS id FROM orders ORDER BY {order_by} DESC LIMIT 20",
+            "nivel": "info", "clave": "pedidos_recientes", "ref_prefix": f"{p}-ORD-", "id_field": "id",
+            "titulo": "Hay pedidos recientes en la tabla orders",
+            "propuesta": "Revisa estados y fechas en el panel; el esquema no expone status/created_at estándar.",
         })
 
     fail_sql = None
@@ -212,20 +230,25 @@ def _queries_custom(db_url: str) -> dict:
         "total_price", "order_total", "paid_amount", "payment_amount", "total_paid",
         "monto", "valor",
     )
-    when = _pick_col(ocols, "created_at", "paid_at", "updated_at", "date", "order_date")
-    status = _pick_col(ocols, "status", "order_status", "state")
-    if not money or not when:
-        return {}
-    where = _orders_day_where(when, status)
-    # CAST: columnas VARCHAR/DECIMAL; SUM en MySQL suele devolver Decimal.
-    # altas/renovaciones las arma fetch_ventas_custom (varias consultas).
-    return {
-        "ventas": (
-            f"SELECT COUNT(*) AS cobros, "
-            f"COALESCE(SUM(CAST({money} AS DECIMAL(12,2))),0) AS importe_eur "
-            f"FROM orders WHERE {where}"
-        )
-    }
+    when = _pick_col(
+        ocols, "created_at", "paid_at", "updated_at", "date", "order_date", "fecha", "fecha_pedido",
+    )
+    status = _pick_col(ocols, "status", "order_status", "state", "estado", "order_state")
+    if when and money:
+        where = _orders_day_where(when, status)
+        return {
+            "ventas": (
+                f"SELECT COUNT(*) AS cobros, "
+                f"COALESCE(SUM(CAST({money} AS DECIMAL(12,2))),0) AS importe_eur "
+                f"FROM orders WHERE {where}"
+            )
+        }
+    if when:
+        where = _orders_day_where(when, status)
+        return {"ventas": f"SELECT COUNT(*) AS cobros, 0 AS importe_eur FROM orders WHERE {where}"}
+    if _table_alive(db_url, "orders"):
+        return {"ventas": "SELECT COUNT(*) AS cobros, 0 AS importe_eur FROM orders"}
+    return {}
 
 
 def _num_row(row: dict | None) -> dict:
