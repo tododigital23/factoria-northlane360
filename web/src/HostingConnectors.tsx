@@ -260,7 +260,7 @@ export function HostingConnectors({organizationId,canEdit}:{organizationId:strin
  return <div className="hosting-connectors">
   <p>Necesitas <strong>dos conectores distintos</strong>: uno FTP/FTPS del hosting (archivos) y otro MySQL/MariaDB/PostgreSQL (la base de la tienda). Con la base guardada, <strong>Operación tienda</strong> y la planificación de Freddy pueden trabajar.</p>
   {!cryptoReady&&<p className="wizard-error" role="alert">La API aún no tiene llave maestra de cifrado (<code>ELIOT_STORAGE_MASTER_KEY</code>). Sin ella no se pueden guardar secretos.</p>}
-  {hasFtp&&!hasDb&&<p className="wizard-error" role="alert">Solo tienes FTP. Pulsa <strong>Detectar base WooCommerce</strong> en el conector FTP (lee <code>wp-config.php</code>), o rellena MySQL a mano abajo.</p>}
+  {hasFtp&&!hasDb&&<p className="wizard-error" role="alert">Solo tienes FTP. Pulsa <strong>Detectar base desde FTP</strong> (lee <code>wp-config.php</code> o <code>configuration.php</code> de WHMCS), o rellena MySQL a mano abajo. En VPS la ruta debe ser <code>/var/www/html</code> sin el «#» del prompt SSH.</p>}
   {items.some(c=>DB_KINDS.has(c.kind)&&isLocalHost(c.host))&&<p className="wizard-error" role="alert">Tu MySQL tiene host <strong>localhost</strong>: desde la nube eso no es tu tienda. Pulsa <strong>Usar host del FTP</strong> en esa fila (pasará a algo como ftp.tudominio.com).</p>}
   {note&&<p className={note.ok?"connector-note ok":"connector-note bad"} role={note.ok?"status":"alert"}>{note.text}</p>}
 
@@ -270,7 +270,7 @@ export function HostingConnectors({organizationId,canEdit}:{organizationId:strin
     <b>{c.label}</b> · {DB_KINDS.has(c.kind)?"Base de datos":"Hosting"} ({c.kind}) · {c.username}@{c.host}:{c.port}
     {c.database_name?" · BD «"+c.database_name+"»":""}{c.remote_path?" · ruta "+c.remote_path:""}
     <small> · {statusText(c)}</small>
-    {canEdit&&<span> {(c.kind==="ftp"||c.kind==="ftps")&&<button type="button" className="campus-primary" disabled={!!busy} onClick={()=>void discoverDb(c.id)}>{busy==="discover:"+c.id?"Detectando wp-config…":"Detectar base WooCommerce"}</button>}{" "}
+    {canEdit&&<span> {(c.kind==="ftp"||c.kind==="ftps")&&<button type="button" className="campus-primary" disabled={!!busy} onClick={()=>void discoverDb(c.id)}>{busy==="discover:"+c.id?"Detectando config…":"Detectar base desde FTP"}</button>}{" "}
      {DB_KINDS.has(c.kind)&&isLocalHost(c.host)&&hasFtp&&<button type="button" className="campus-primary" disabled={!!busy} onClick={()=>void fixLocalhost(c.id)}>{busy==="fixhost:"+c.id?"Corrigiendo…":"Usar host del FTP"}</button>}{" "}
      <button type="button" className="campus-ghost" disabled={!!busy} onClick={()=>void testOne(c.id)}>{busy==="test:"+c.id?"Probando…":"Probar"}</button>
      <button type="button" className="campus-ghost" disabled={!!busy} onClick={()=>void removeOne(c.id)}>Quitar</button></span>}
@@ -302,7 +302,8 @@ export function HostingConnectors({organizationId,canEdit}:{organizationId:strin
     <input id={uid+"pass"} type="password" value={form.password} maxLength={400} disabled={!!busy} autoComplete="new-password" onChange={e=>setForm(f=>({...f,password:e.target.value}))}/>
     {isFtp?<>
      <label htmlFor={uid+"path"}>Ruta remota (opcional)</label>
-     <input id={uid+"path"} value={form.remote_path} maxLength={400} disabled={!!busy} placeholder="/public_html" onChange={e=>setForm(f=>({...f,remote_path:e.target.value}))}/>
+     <input id={uid+"path"} value={form.remote_path} maxLength={400} disabled={!!busy} placeholder="/var/www/html o /public_html (sin #)" onChange={e=>setForm(f=>({...f,remote_path:e.target.value}))}/>
+     <small>VPS: pon <code>/var/www/html</code>. No copies el <code>#</code> del prompt de SSH.</small>
     </>:<>
      <label htmlFor={uid+"db"}>Nombre de la base de datos</label>
      <input id={uid+"db"} value={form.database_name} maxLength={120} disabled={!!busy} placeholder="nombre_exacto_de_la_bd" onChange={e=>setForm(f=>({...f,database_name:e.target.value}))}/>

@@ -20,6 +20,7 @@ from app.eliot_connectors import (
     DEFAULT_PORTS,
     LOCAL_DB_HOSTS,
     discover_wp_database_bounded,
+    normalize_ftp_remote_path,
     remote_db_host,
     test_connector,
 )
@@ -158,7 +159,7 @@ def save_connector(organization_id: UUID, body: ConnectorBody, authorization: st
     label = body.label.strip()
     username = body.username.strip()
     port = body.port or DEFAULT_PORTS[body.kind]
-    remote_path = body.remote_path.strip() if body.remote_path else None
+    remote_path = normalize_ftp_remote_path(body.remote_path) if body.remote_path else None
     database_name = body.database_name.strip() if body.database_name else None
     host_adjusted = False
     if body.kind in ("ftp", "ftps"):
@@ -251,7 +252,7 @@ def use_ftp_host_for_database(organization_id: UUID, connector_id: UUID, authori
 
 @router.post("/{organization_id}/connectors/{connector_id}/discover-database", status_code=201)
 def discover_database_from_ftp(organization_id: UUID, connector_id: UUID, authorization: str | None = Header(default=None)):
-    """Lee wp-config.php por FTP y guarda el conector MySQL (WooCommerce/WordPress)."""
+    """Lee wp-config.php o configuration.php (WHMCS) por FTP y guarda el conector MySQL."""
     subject = identity.verified_identity(authorization, require_tasks_scope=False)
     _owner_write()
     with _cursor(subject) as cur:
@@ -271,12 +272,16 @@ def discover_database_from_ftp(organization_id: UUID, connector_id: UUID, author
     password = _open_password(str(organization_id), cipher)
     discovered = discover_wp_database_bounded(
         meta["kind"], meta["host"], int(meta["port"]), meta["username"], password,
-        meta.get("remote_path"),
+        normalize_ftp_remote_path(meta.get("remote_path")),
     )
     if isinstance(discovered, str):
         raise HTTPException(502, discovered)
-    pref = discovered.get("table_prefix") or "wp_"
-    label = f"WooCommerce prefix:{pref}"[:80]
+    source = str(discovered.get("source") or "")
+    pref = discovered.get("table_prefix")
+    if source == "configuration.php" or pref == "":
+        label = "WHMCS billing"[:80]
+    else:
+        label = f"WooCommerce prefix:{(pref or 'wp_')}"[:80]
     db_cipher = _seal_password(str(organization_id), discovered["password"])
     with _cursor(subject) as cur:
         _ready(cur)

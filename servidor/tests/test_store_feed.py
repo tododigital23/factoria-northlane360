@@ -6,11 +6,31 @@ from app import eliot_portal_agents_api as portal
 
 
 def test_profiles_tienen_pedidos_y_ventas():
-    for profile in ("generic", "woocommerce", "prestashop"):
+    for profile in ("generic", "woocommerce", "prestashop", "whmcs"):
         watchers = store._watchers(profile, "td")
         assert any(w["id"] == "pedidos" for w in watchers)
         assert any(w["capacidad"] == "orders" for w in watchers)
         assert "ventas" in store._queries(profile)
+
+
+def test_whmcs_detecta_tablas_y_sql():
+    names = {"tblorders", "tblclients", "tblinvoices", "tbltickets", "tblconfiguration"}
+    assert store.is_whmcs(names) is True
+    assert store._shape_from_names(names)["profile"] == "whmcs"
+    watchers = store._watchers("whmcs", "dh")
+    assert "tblorders" in watchers[0]["sql"]
+    assert "tblinvoices" in watchers[1]["sql"]
+    assert "tbltickets" in watchers[2]["sql"]
+    assert "tblinvoices" in store._queries("whmcs")["ventas"]
+
+
+def test_probe_detecta_whmcs(monkeypatch):
+    monkeypatch.setattr(
+        "app.eliot_company_db.list_mysql_tables",
+        lambda _u: ["tblorders", "tblclients", "tblinvoices", "tbltickets"],
+    )
+    shape = store.probe_store_shape("mysql://u:p@h/db")
+    assert shape == {"profile": "whmcs", "table_prefix": "", "hpos": False}
 
 
 def test_woocommerce_hpos_usa_wc_orders():

@@ -29,11 +29,35 @@ WP_TABLE_PREFIX = re.compile(r"""\$table_prefix\s*=\s*['"]([^'"]{1,20})['"]""")
 LOCAL_DB_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "localhost:3306"})
 FTP_WRITE_EXTS = frozenset({".php", ".js", ".css", ".html", ".htm", ".md"})
 FTP_FORBIDDEN = frozenset({
-    ".env", "wp-config.php", "wp-config-sample.php", ".htaccess", "id_rsa", "id_rsa.pub",
-    "credentials.json", "service-account.json",
+    ".env", "wp-config.php", "wp-config-sample.php", "configuration.php", ".htaccess",
+    "id_rsa", "id_rsa.pub", "credentials.json", "service-account.json",
 })
 MAX_FTP_WRITE = 200_000
 FTP_WRITE_SECONDS = 12
+# WHMCS configuration.php: $db_host = '...'; etc.
+WHMCS_DB = re.compile(
+    r"""\$(db_host|db_username|db_password|db_name)\s*=\s*['"]([^'"]*)['"]""",
+    re.I,
+)
+
+
+def normalize_ftp_remote_path(path: str | None) -> str | None:
+    """Limpia rutas VPS: quita el «#» del prompt SSH y normaliza /var/www/html."""
+    if not isinstance(path, str) or not path.strip():
+        return None
+    raw = path.replace("\\", "/").strip()
+    # Pegar el prompt de shell: /var/www/html#
+    while raw.endswith("#"):
+        raw = raw[:-1].rstrip()
+    raw = raw.rstrip("/")
+    if not raw or raw in (".", "/"):
+        return None
+    # Si el login FTP ya entra en el docroot, «html» basta; si no, cwd absoluto suele funcionar en VPS root.
+    if raw in ("/var/www/html", "var/www/html"):
+        return "/var/www/html"
+    if raw.startswith("/var/www/html/"):
+        return raw
+    return raw[:400]
 
 
 def safe_ftp_relpath(path: str, remote_root: str | None = None) -> str | None:
@@ -181,6 +205,50 @@ def parse_wp_config(text: str) -> dict[str, str] | None:
     return out
 
 
+def parse_whmcs_config(text: str) -> dict[str, str] | None:
+    """Extract $db_* from WHMCS configuration.php. Never logs secrets."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    found: dict[str, str] = {}
+    for key, value in WHMCS_DB.findall(text):
+        found[key.lower()] = value
+    if not found.get("db_name") or not found.get("db_username") or not found.get("db_host"):
+        return None
+    found.setdefault("db_password", "")
+    return {
+        "DB_NAME": found["db_name"],
+        "DB_USER": found["db_username"],
+        "DB_PASSWORD": found["db_password"],
+        "DB_HOST": found["db_host"],
+        "table_prefix": "",
+        "source": "configuration.php",
+    }
+
+
+def config_file_candidates(remote_path: str | None) -> list[str]:
+    """Rutas relativas/absolutas típicas de wp-config.php y configuration.php (WHMCS)."""
+    bases = wp_config_candidates(remote_path)
+    out: list[str] = []
+    for path in bases:
+        out.append(path)
+        if path.endswith("wp-config.php"):
+            out.append(path.replace("wp-config.php", "configuration.php"))
+    # Docroot VPS habitual
+    for name in ("configuration.php", "wp-config.php"):
+        out.extend([name, f"/var/www/html/{name}", f"var/www/html/{name}", f"html/{name}"])
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for path in out:
+        key = path.replace("\\", "/").strip()
+        if key.startswith("./"):
+            key = key[2:]
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        ordered.append(key)
+    return ordered
+
+
 def remote_db_host(db_host: str, ftp_host: str) -> tuple[str, bool]:
     """localhost in wp-config only works on the VPS; from Railway use the FTP host."""
     raw = (db_host or "").strip()
@@ -292,43 +360,65 @@ def _find_wp_config_by_listing(client: ftplib.FTP, remote_path: str | None) -> s
     return None
 
 
-def _read_wp_config(client: ftplib.FTP, remote_path: str | None) -> str:
-    tried = wp_config_candidates(remote_path)
-    last_err = "wp-config.php no encontrado"
+def _read_app_config(client: ftplib.FTP, remote_path: str | None) -> tuple[str, str]:
+    """Devuelve (texto, nombre_archivo) de wp-config.php o configuration.php."""
+    path_norm = normalize_ftp_remote_path(remote_path)
+    if path_norm:
+        try:
+            client.cwd(path_norm)
+        except ftplib.all_errors:
+            pass
+    tried = config_file_candidates(path_norm)
+    last_err = "wp-config.php / configuration.php no encontrado"
     for path in tried:
         text = _retr_text(client, path)
-        if text and "DB_NAME" in text:
-            return text
+        if text and ("DB_NAME" in text or "$db_name" in text or "$db_username" in text):
+            name = "configuration.php" if ("$db_name" in text or path.endswith("configuration.php")) else "wp-config.php"
+            return text, name
         if text is None:
             last_err = f"550 {path}: No such file or directory"
-    found = _find_wp_config_by_listing(client, remote_path)
+    found = _find_wp_config_by_listing(client, path_norm)
     if found:
         text = _retr_text(client, found)
         if text and "DB_NAME" in text:
-            return text
+            return text, "wp-config.php"
         last_err = f"Encontrado {found} pero no se pudo leer"
-    sample = ", ".join(tried[:5])
+    # Listado también para configuration.php (WHMCS)
+    try:
+        names = _nlst_names(client, path_norm.strip("/") if path_norm and not path_norm.startswith("/") else None)
+        for n in names:
+            leaf = n.rsplit("/", 1)[-1].lower()
+            if leaf == "configuration.php":
+                text = _retr_text(client, n if "/" in n else ((path_norm.rstrip("/") + "/" + n) if path_norm and not path_norm.startswith("/") else n))
+                if text and ("$db_name" in text or "DB_NAME" in text):
+                    return text, "configuration.php"
+    except Exception:
+        pass
+    sample = ", ".join(tried[:6])
     raise RuntimeError(
-        f"No hay wp-config.php en la ruta FTP (probado: {sample}). "
-        "Revisa que la ruta remota del FTP apunte a la carpeta de WordPress, "
-        "o rellena MySQL a mano desde cPanel."
+        f"No hay wp-config.php ni configuration.php en la ruta FTP (probado: {sample}). "
+        f"Último aviso: {last_err}. En VPS usa ruta /var/www/html (sin el «#» del prompt) "
+        "o rellena MySQL a mano."
     )
 
 
 def discover_wp_database(kind: str, host: str, port: int, username: str, password: str,
                          remote_path: str | None) -> dict:
-    """Read WordPress/WooCommerce DB credentials from FTP. Raises RuntimeError on failure."""
+    """Lee credenciales MySQL desde FTP (WordPress wp-config.php o WHMCS configuration.php)."""
     if kind not in FTP_KINDS:
         raise RuntimeError("Solo se puede detectar la base desde un conector FTP/FTPS")
     client = _ftp_client(kind, host, port, username, password, FTP_SECONDS)
     try:
-        text = _read_wp_config(client, remote_path)
+        text, source_name = _read_app_config(client, remote_path)
     finally:
         _ftp_close(client)
-    parsed = parse_wp_config(text)
+    parsed = parse_whmcs_config(text) if source_name == "configuration.php" else parse_wp_config(text)
+    if not parsed and source_name != "configuration.php":
+        parsed = parse_whmcs_config(text)
     if not parsed:
-        raise RuntimeError("No se pudieron leer DB_NAME/DB_USER/DB_HOST en wp-config.php")
+        raise RuntimeError("No se pudieron leer las credenciales MySQL en el fichero de configuración")
     db_host, adjusted = remote_db_host(parsed["DB_HOST"], host)
+    pref = parsed.get("table_prefix")
     return {
         "kind": "mysql",
         "host": db_host,
@@ -336,9 +426,9 @@ def discover_wp_database(kind: str, host: str, port: int, username: str, passwor
         "username": parsed["DB_USER"],
         "password": parsed["DB_PASSWORD"],
         "database_name": parsed["DB_NAME"],
-        "table_prefix": parsed.get("table_prefix") or "wp_",
+        "table_prefix": pref if pref is not None else "wp_",
         "host_adjusted_from_localhost": adjusted,
-        "source": "wp-config.php",
+        "source": parsed.get("source") or source_name,
     }
 
 

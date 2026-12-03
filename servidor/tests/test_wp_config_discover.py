@@ -5,7 +5,13 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app import eliot_connectors_api as api
-from app.eliot_connectors import parse_wp_config, remote_db_host, wp_config_candidates
+from app.eliot_connectors import (
+    normalize_ftp_remote_path,
+    parse_whmcs_config,
+    parse_wp_config,
+    remote_db_host,
+    wp_config_candidates,
+)
 
 WP = """
 <?php
@@ -26,6 +32,26 @@ def test_parse_wp_config_defines():
         "DB_HOST": "localhost",
         "table_prefix": "wp_ab12_",
     }
+
+
+def test_parse_whmcs_configuration_php():
+    text = (
+        "$db_host = 'localhost';\n"
+        "$db_username = 'whmcs_user';\n"
+        "$db_password = 's3cret';\n"
+        "$db_name = 'whmcs_db';\n"
+    )
+    parsed = parse_whmcs_config(text)
+    assert parsed["DB_NAME"] == "whmcs_db"
+    assert parsed["DB_USER"] == "whmcs_user"
+    assert parsed["DB_HOST"] == "localhost"
+    assert parsed["source"] == "configuration.php"
+
+
+def test_normalize_ftp_remote_path_vps_prompt():
+    assert normalize_ftp_remote_path("/var/www/html#") == "/var/www/html"
+    assert normalize_ftp_remote_path("/var/www/html/#") == "/var/www/html"
+    assert normalize_ftp_remote_path("  /public_html  ") == "/public_html"
 
 
 def test_localhost_becomes_ftp_host():

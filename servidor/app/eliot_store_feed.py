@@ -13,7 +13,7 @@ from uuid import UUID
 from app.eliot_connectors import DB_KINDS, build_db_url
 from app.eliot_storage_crypto import StorageCryptoError, configured as crypto_ready, unseal
 
-PROFILES = ("generic", "woocommerce", "prestashop", "custom")
+PROFILES = ("generic", "woocommerce", "prestashop", "custom", "whmcs")
 SLUG = re.compile(r"^[a-z0-9-]{2,40}$")
 TABLE_PREFIX = re.compile(r"^[A-Za-z0-9_]{1,20}$")
 COL_NAME = re.compile(r"^[a-z_][a-z0-9_]{0,63}$")
@@ -362,7 +362,17 @@ def fetch_ventas_custom(db_url: str) -> dict | None:
     }
 
 
+def is_whmcs(names: set[str]) -> bool:
+    """WHMCS: tblorders + (tblclients|tblinvoices|tbltickets)."""
+    low = {n.lower() for n in names}
+    if "tblorders" not in low:
+        return False
+    return bool(low & {"tblclients", "tblinvoices", "tbltickets", "tblconfiguration"})
+
+
 def _shape_from_names(names: set[str]) -> dict | None:
+    if is_whmcs(names):
+        return {"profile": "whmcs", "table_prefix": "", "hpos": False}
     for n in names:
         pref = _table_prefix(n, "_wc_orders")
         if pref:
@@ -421,6 +431,8 @@ def probe_store_shape(db_url: str, hint_prefix: str | None = None) -> dict:
             return {"profile": "woocommerce", "table_prefix": pref, "hpos": False}
     if _table_alive(db_url, "ps_orders"):
         return {"profile": "prestashop", "table_prefix": "ps_", "hpos": False}
+    if _table_alive(db_url, "tblorders"):
+        return {"profile": "whmcs", "table_prefix": "", "hpos": False}
     # Tiendas Factoría en MySQL suelen ser WooCommerce; generic deja 4 vigilantes en rojo.
     if (db_url or "").startswith(("mysql://", "mysql+", "mariadb://", "mariadb+")):
         return mysql_default
@@ -462,12 +474,14 @@ def resolve_mysql_shape(db_url: str, preferred: str, ref_prefix: str, hint_prefi
         {"profile": "woocommerce", "table_prefix": "wp_", "hpos": True},
         {"profile": "woocommerce", "table_prefix": "wp_", "hpos": False},
         {"profile": "prestashop", "table_prefix": "ps_", "hpos": False},
+        {"profile": "whmcs", "table_prefix": "", "hpos": False},
     ]
     if hint_prefix and TABLE_PREFIX.fullmatch(hint_prefix):
         raw.insert(0, {"profile": "woocommerce", "table_prefix": hint_prefix, "hpos": False})
         raw.insert(0, {"profile": "woocommerce", "table_prefix": hint_prefix, "hpos": True})
-    if preferred in ("woocommerce", "prestashop", "custom"):
-        raw.insert(0, {"profile": preferred, "table_prefix": tip,
+    if preferred in ("woocommerce", "prestashop", "custom", "whmcs"):
+        raw.insert(0, {"profile": preferred,
+                       "table_prefix": "" if preferred == "whmcs" else tip,
                        "hpos": bool(probed.get("hpos")) if preferred == "woocommerce" else False})
     seen, candidates = set(), []
     for shape in raw:
@@ -596,6 +610,38 @@ def _watchers(profile: str, prefix: str, *, table_prefix: str = "wp_", hpos: boo
                 "propuesta": "Revisa la bandeja de PrestaShop y responde.",
             },
         ]
+    if profile == "whmcs":
+        # Tablas estándar WHMCS (sin prefijo): pedidos, facturas, tickets.
+        return [
+            {
+                "id": "pedidos", "nombre": "Vigilante de pedidos", "capacidad": "orders",
+                "sql": ("SELECT o.id AS id FROM tblorders o "
+                        "WHERE o.status IN ('Pending','Active') "
+                        "AND o.date < (NOW() - INTERVAL 2 HOUR) "
+                        "ORDER BY o.date ASC LIMIT 20"),
+                "nivel": "urgente", "clave": "pedidos_atascados", "ref_prefix": f"{p}-ORD-", "id_field": "id",
+                "titulo": "Hay pedidos WHMCS pendientes de hace más de 2 horas",
+                "propuesta": "Revisalos en WHMCS (Pedidos) y completa o cancela lo pendiente.",
+            },
+            {
+                "id": "pagos", "nombre": "Vigilante de cobros", "capacidad": "orders",
+                "sql": ("SELECT i.id AS id FROM tblinvoices i "
+                        "WHERE i.status='Unpaid' AND i.duedate < CURDATE() "
+                        "ORDER BY i.duedate ASC LIMIT 20"),
+                "nivel": "importante", "clave": "pagos_fallidos", "ref_prefix": f"{p}-INV-", "id_field": "id",
+                "titulo": "Hay facturas WHMCS vencidas sin pagar",
+                "propuesta": "Revisa facturas Unpaid en WHMCS y contacta al cliente si procede.",
+            },
+            {
+                "id": "chats", "nombre": "Vigilante de atencion", "capacidad": "email",
+                "sql": ("SELECT t.id AS id FROM tbltickets t "
+                        "WHERE t.status IN ('Open','Customer-Reply','Answered') "
+                        "ORDER BY t.lastreply DESC LIMIT 20"),
+                "nivel": "info", "clave": "chats_pendientes", "ref_prefix": f"{p}-TKT-", "id_field": "id",
+                "titulo": "Hay tickets de soporte WHMCS abiertos",
+                "propuesta": "Abre el panel de tickets de WHMCS y responde o cierra lo pendiente.",
+            },
+        ]
     # generic / PHP / custom shop
     return [
         {
@@ -657,6 +703,11 @@ def _queries(profile: str, *, table_prefix: str = "wp_", hpos: bool = False, db_
             "ventas": (f"SELECT COUNT(*) AS cobros, COALESCE(SUM(total_paid_tax_incl),0) AS importe_eur "
                        f"FROM {tp}orders WHERE DATE(date_add)=CURDATE() AND current_state NOT IN (6,7,8)")
         }
+    if profile == "whmcs":
+        return {
+            "ventas": ("SELECT COUNT(*) AS cobros, COALESCE(SUM(total),0) AS importe_eur "
+                       "FROM tblinvoices WHERE status='Paid' AND DATE(datepaid)=CURDATE()")
+        }
     return {
         "ventas": ("SELECT COUNT(*) AS cobros, COALESCE(SUM(total),0) AS importe_eur "
                    "FROM orders WHERE created_at >= CURRENT_DATE AND status NOT IN ('cancelled','failed')")
@@ -679,6 +730,8 @@ def profile_for(organization_id: str, label: str = "") -> str:
         return "woocommerce"
     if "presta" in text:
         return "prestashop"
+    if any(k in text for k in ("whmcs", "billing", "hostinger")):
+        return "whmcs"
     default = (os.getenv("ELIOT_STORE_PROFILE") or "generic").strip().lower()
     return default if default in PROFILES else "generic"
 
