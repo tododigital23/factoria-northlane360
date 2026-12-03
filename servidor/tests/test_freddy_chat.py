@@ -217,7 +217,10 @@ def test_en_la_web_contesta_el_mismo_freddy_solo_al_propietario_y_solo_de_sus_em
         assert 'asignar_tarea' in tools and 'arrancar_trabajador' in tools
         assert 'lanzar_mejora' in tools and 'responder_chat_tienda' in tools and 'monitorear_bd' in tools
         assert 'limpiar_oficina' in tools
+        assert 'organizar_atencion' in tools and 'guardar_memoria' in tools
+        assert 'memoria_empresa' in tools and 'aprender_tienda' in tools
         assert 'oficina de «Nova Demo Portal»' in c.peticiones[0]['system'] and 'Tareas: 3 pendientes' in c.peticiones[0]['system']
+        assert 'Atención a clientes' in c.peticiones[0]['system']
         assert fc.web_answer('auth0|jefe', ORG, [ORG], '¿de quién es ab-ORD-1?') == ('Es Ana.', True)   # con datos de clientes: se marca
     assert len(fc._web) == 1
 
@@ -566,3 +569,59 @@ def test_limpiar_oficina_arm_y_confirm(monkeypatch):
         assert '¿Lo hago?' in first and fc._web[('auth0|jefe', ORG)].pending['kind'] == 'office_reset'
         done, _ = fc.web_answer('auth0|jefe', ORG, [ORG], 'hazlo', company_name='Nova Demo Portal')
         assert 'Oficina limpia' in done and '3' in done
+
+
+def test_memoria_aprender_y_guardar():
+    n, feeds = notifier(), {ORG: {'url': FEED, 'secret': 's' * 40, 'kind': 'database', 'db_url': 'mysql://x'}}
+    with patch.object(fc, 'load_company_memory', return_value=[{'key': 'faq', 'content': 'Soporte 10-18h'}]):
+        mem = fc.run_tool(n, 'memoria_empresa', {'empresa': 'Nova Demo Portal'}, 1000.0, feeds)
+    assert mem['memoria'][0]['clave'] == 'faq' and '10-18' in mem['memoria'][0]['contenido']
+    with patch.object(fc, 'load_company_memory', return_value=[{'key': 'brand_tone', 'content': 'Cercano'}]), \
+            patch('app.eliot_store_improve.read_setting_value', side_effect=lambda feed, key: {'support_hours': '10-18', 'chat_auto_reply': 'on'}.get(key)):
+        learned = fc.run_tool(n, 'aprender_tienda', {'empresa': 'Nova Demo Portal'}, 1000.0, feeds)
+    assert learned['tienda_web']['support_hours'] == '10-18' and learned['memoria'][0]['clave'] == 'brand_tone'
+    ch, _, _ = con_acciones()
+    with patch.object(fc, 'save_company_memory', return_value=(True, 'Guardado «FAQ» en la memoria de la empresa.')) as save:
+        out = ch._propose_memory({
+            'empresa': 'Nova Demo Portal', 'clave': 'faq',
+            'contenido': 'Los accesos se envían al correo en menos de 5 minutos.',
+        }, feeds, 1000.0)
+        assert out.get('pendiente_de_confirmar') and ch.pending['kind'] == 'memory_save'
+        assert '✅' in ch.confirm('si')
+        save.assert_called_once()
+
+
+def test_organizar_atencion_arma_y_confirma(monkeypatch):
+    org_tool = llamada('organizar_atencion', {'empresa': 'Nova Demo Portal', 'horas': 24})
+    ch, c, _ = con_acciones(org_tool, texto('¿Lo hago?'))
+    with patch.object(fc, 'report_spend', return_value=False), \
+            patch.object(fc, 'ask_portal', return_value={'casos': [{'cliente': 'Ana', 'motivo': 'sin_respuesta'}]}), \
+            patch.object(fc, 'load_company_memory', return_value=[{'key': 'faq', 'content': 'Horario 10-18'}]), \
+            patch('app.eliot_office_spawn.spawn_and_start', return_value={'task_id': 'aten-1', 'execution_started': True, 'run_status': 'running'}) as spawn:
+        ch.ask('organiza la atención a clientes')
+        assert ch.pending and ch.pending['kind'] == 'office_spawn'
+        assert 'organizar_atencion' in [t['name'] for t in c.peticiones[0]['tools']]
+        assert 'chats' in (ch.pending.get('title') or '').lower() or 'Preparar' in (ch.pending.get('title') or '')
+        done = nt.respond(ch.notifier, 'hazlo', ch)
+        assert '✅' in done and spawn.called
+    monkeypatch.setenv('ANTHROPIC_API_KEY', 'k')
+    monkeypatch.delenv('ELIOT_FREDDY_ACTIONS', raising=False)
+    fc._web.clear()
+    monkeypatch.setattr(nt, '_notifier', notifier())
+    with patch.object(nt, 'companies', return_value=[]), \
+            patch.object(fc, 'ask_portal', return_value={'casos': []}), \
+            patch.object(fc, 'load_company_memory', return_value=[]), \
+            patch('app.eliot_office_spawn.spawn_and_start', return_value={'task_id': 'aten-2', 'execution_started': True, 'run_status': 'running'}):
+        first, _ = fc.web_answer(
+            'auth0|jefe', ORG, [ORG], 'organiza la atención',
+            company_name='Nova Demo Portal',
+        )
+        assert '¿Lo hago?' in first and fc._web[('auth0|jefe', ORG)].pending['kind'] == 'office_spawn'
+        done, _ = fc.web_answer('auth0|jefe', ORG, [ORG], 'si', company_name='Nova Demo Portal')
+        assert 'aten-2' in done
+
+
+def test_wants_start_incluye_organizar_atencion():
+    assert fc._wants_start('organiza la atención a los clientes')
+    assert fc._wants_start('asigna la atención')
+    assert fc.ATENCION_RE.search('contestar a los clientes')

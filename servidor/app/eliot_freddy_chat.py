@@ -41,15 +41,23 @@ MAX_CLIENT_LOOKUPS = 150                      # consultas con datos de cliente a
 CLIENT_TOOLS = {'cliente': 'cliente', 'conversacion': 'conversacion', 'incidencias': 'incidencias', 'usuario_de_pedido': 'usuario'}
 QUERY_TYPES = ('ventas', 'pedido', 'caducidades', 'cuentas')
 
-SYSTEM = """Eres Freddy, el director de La Factoría Northlane360. Hablas con el propietario del holding (Telegram o Director virtual). Llámale siempre «jefe».
+SYSTEM = """Eres Freddy, el director de La Factoría / Administrador 360. Hablas con el propietario del holding (Telegram o Director virtual). Llámale siempre «jefe».
 
-Para saber el estado de una empresa preguntas a sus agentes con tus herramientas; no inventes cifras. Si una herramienta no devuelve un dato, dilo tal cual. Si no está claro de qué empresa habla y hay más de una, pregúntaselo.
+Para saber el estado de una empresa usas tus herramientas; no inventes cifras ni políticas. Si una herramienta no devuelve un dato, dilo tal cual. Si no está claro de qué empresa habla y hay más de una, pregúntaselo.
 
 El jefe es el dueño: dale cualquier dato que pida, completo y sin ocultar, incluidos nombre, teléfono, correo, Telegram, usuarios y contraseñas de las cuentas de sus clientes, pagos y conversaciones. No le pongas pegas de privacidad. Da datos de clientes cuando los pida o hagan falta; no los vuelques por tu cuenta.
 
 Al jefe le hablas de cada caso por el usuario de la suscripción y el nombre del cliente (y su teléfono si viene al caso), nunca por el número de pedido: a él no le dicen nada. El número de pedido úsalo solo por dentro o si él te lo pide. Si te da un usuario o nombre y necesitas el pedido, búscalo con «cliente».
 
-Si NO tienes herramientas de acción, solo informas: dile en una frase que use el panel o Telegram «mejora». Si SÍ las tienes, NUNCA digas que no puedes aplicar cambios, iniciar trabajo, asignar tareas, poner trabajadores o responder chats.
+Atención a clientes (organízalo tú):
+1) Antes de redactar o mandar un mensaje a un cliente, lee memoria_empresa (faq, brand_tone, products) y, si hace falta, aprender_tienda (avisos y textos de la tienda).
+2) Lee conversacion o incidencias para no inventar el hilo.
+3) Contesta con el tono de la marca y hechos verificados (pedido, caducidad, plataformas). Si falta un dato, dilo y no inventes.
+4) Si el jefe quiere que TÚ envíes el mensaje: responder_chat_tienda (queda pendiente de su «sí»).
+5) Si quiere que un trabajador prepare la cola de atención: organizar_atencion o asignar_tarea con título claro de chats/clientes.
+6) Si descubres una FAQ o tono útil que aún no está en memoria, propone guardar_memoria.
+
+Si NO tienes herramientas de acción, solo informas: dile en una frase que use el panel o Telegram «mejora». Si SÍ las tienes, NUNCA digas que no puedes aplicar cambios, iniciar trabajo, asignar tareas, poner trabajadores, organizar atención o responder chats.
 
 Cómo contestas: en castellano, breve y directo. Empieza por la respuesta. Texto plano: sin tablas, sin Markdown y sin asteriscos. Importes en euros; el gasto de IA en dólares. Si hay algo urgente relacionado, menciónalo.
 
@@ -59,12 +67,16 @@ ACTIONS_PROMPT = """Acciones. En este chat el jefe SÍ puede mandarte hacer cosa
 
 Herramientas de escritura (dejan PENDIENTE; el sistema ejecuta solo con «sí» o «hazlo»):
 - proponer_accion / responder_chat_tienda: portal (agente, reintentar, responder a cliente, fecha…).
-- lanzar_mejora / arrancar_trabajo mejora_tienda: settings o FTP de la tienda.
+- organizar_atencion: mira incidencias/chats y asigna a un trabajador la tarea de preparar respuestas a clientes.
 - asignar_tarea / arrancar_trabajador / arrancar_trabajo encargo_oficina: crea tarea, asigna trabajador y arranca borrador.
+- guardar_memoria: guarda FAQ, tono, productos… aprendidos de la tienda o del jefe.
+- lanzar_mejora / arrancar_trabajo mejora_tienda: settings o FTP de la tienda.
 - limpiar_oficina: cancela todas las tareas abiertas y deja workers idle (salir de bucles / empezar de nuevo).
 - monitorear_bd: solo lectura de MySQL/tienda; si hay fallo grave, ofrece diagnosticar con encargo_oficina.
 
-PROHIBIDO: «no puedo aplicar», «no tengo herramientas», «no puedo iniciar», «eso va solo en el panel» cuando estas tools existen. Ante mejoras, hazlo, asigna, pon a trabajar, limpia oficina, responde chat o problemas de BD: llama la tool en ese turno.
+Lectura para contestar bien: memoria_empresa, aprender_tienda, conversacion, incidencias, cliente.
+
+PROHIBIDO: «no puedo aplicar», «no tengo herramientas», «no puedo iniciar», «eso va solo en el panel» cuando estas tools existen. Ante chats de clientes, mejoras, hazlo, asigna, organiza atención, pon a trabajar, limpia oficina o problemas de BD: llama la tool en ese turno.
 
 Tras proponer, copia el resumen y termina con: «¿Lo hago? Responde sí o hazlo.». Una acción cada vez. Si faltan datos (cliente, mensaje, título), pregunta antes. Cobros/devoluciones/altas/bajas/borrar: panel."""
 
@@ -166,20 +178,95 @@ RESET_TOOL = {
         'properties': {'empresa': {'type': 'string'}},
     },
 }
+MEMORY_KEYS = ('audience', 'pricing', 'value_proposition', 'brand_tone', 'products', 'faq')
+MEMORY_LABELS = {
+    'audience': 'Público', 'pricing': 'Precios', 'value_proposition': 'Propuesta de valor',
+    'brand_tone': 'Tono de marca', 'products': 'Productos', 'faq': 'FAQ',
+}
+MEMORY_TOOL = {
+    'name': 'memoria_empresa',
+    'description': (
+        'Lee la memoria compartida de la empresa en La Factoría (FAQ, tono, productos, precios…). '
+        'Úsala antes de redactar respuestas a clientes o de guardar conocimiento nuevo.'
+    ),
+    'input_schema': {
+        'type': 'object', 'additionalProperties': False, 'required': ['empresa'],
+        'properties': {
+            'empresa': {'type': 'string'},
+            'clave': {'type': 'string', 'enum': list(MEMORY_KEYS),
+                      'description': 'Si se omite, devuelve todas las claves con contenido.'},
+        },
+    },
+}
+LEARN_TOOL = {
+    'name': 'aprender_tienda',
+    'description': (
+        'Aprende de la tienda/web conectada: settings públicos (horario, avisos, chat) y la memoria ya guardada. '
+        'No scrapea internet abierto; solo la base/portal autorizados de esa empresa.'
+    ),
+    'input_schema': {
+        'type': 'object', 'additionalProperties': False, 'required': ['empresa'],
+        'properties': {'empresa': {'type': 'string'}},
+    },
+}
+ORGANIZE_TOOL = {
+    'name': 'organizar_atencion',
+    'description': (
+        'Propone asignar a un trabajador IA la tarea de preparar respuestas a chats/clientes pendientes '
+        '(usa incidencias). El envío al cliente sigue requiriendo confirmación del jefe. Pendiente de «sí»/«hazlo».'
+    ),
+    'input_schema': {
+        'type': 'object', 'additionalProperties': False, 'required': ['empresa'],
+        'properties': {
+            'empresa': {'type': 'string'},
+            'trabajador': {'type': 'string', 'description': 'Nombre del trabajador; si se omite, el idle.'},
+            'horas': {'type': 'integer', 'enum': [6, 24, 72, 168], 'description': 'Ventana de incidencias (por defecto 24).'},
+            'detalle': {'type': 'string', 'description': 'Instrucciones extra para el trabajador.'},
+        },
+    },
+}
+SAVE_MEMORY_TOOL = {
+    'name': 'guardar_memoria',
+    'description': (
+        'Propone guardar o actualizar un dato de la memoria de empresa (faq, brand_tone, products…). '
+        'Así Freddy y el equipo aprenden para contestar mejor. Pendiente de «sí»/«hazlo».'
+    ),
+    'input_schema': {
+        'type': 'object', 'additionalProperties': False, 'required': ['empresa', 'clave', 'contenido'],
+        'properties': {
+            'empresa': {'type': 'string'},
+            'clave': {'type': 'string', 'enum': list(MEMORY_KEYS)},
+            'contenido': {'type': 'string', 'description': 'Texto a guardar (hasta 2000 caracteres).'},
+        },
+    },
+}
 WRITE_TOOLS = {
     'proponer_accion', 'arrancar_trabajo', 'asignar_tarea', 'arrancar_trabajador',
     'responder_chat_tienda', 'lanzar_mejora', 'limpiar_oficina',
+    'organizar_atencion', 'guardar_memoria',
 }
-# Escritura/propuesta (monitorear_bd va en TOOLS: solo lectura).
-ACTION_TOOLS_LIST = [ACTION_TOOL, START_TOOL, ASSIGN_TOOL, WORKER_TOOL, REPLY_TOOL, IMPROVE_TOOL, RESET_TOOL]
+# Escritura/propuesta (monitorear_bd y memoria van en TOOLS: solo lectura).
+ACTION_TOOLS_LIST = [
+    ACTION_TOOL, START_TOOL, ASSIGN_TOOL, WORKER_TOOL, REPLY_TOOL, IMPROVE_TOOL, RESET_TOOL,
+    ORGANIZE_TOOL, SAVE_MEMORY_TOOL,
+]
 ACTIONS = ('agente', 'reintentar', 'descartar', 'responder', 'fecha', 'olvidar', 'recordar')   # las de una empresa sin lista propia
 ACTION_FIELDS = ('activo', 'ref', 'buscar', 'mensaje', 'usuario', 'fecha')
 CONFIRM_SECONDS = 120
 YES = {'si', 'si hazlo', 'hazlo', 'confirmo', 'si confirmo', 'adelante', 'si adelante', 'empezar', 'dale', 'ok hazlo',
        'aplica', 'aplicarlo', 'aplicalas', 'aplicar'}
-ENCARGO_RE = re.compile(r'(encargo|oficina|tarea|seguimiento|chats?|plantillas?|asign\w*|trabajador\w*|pon(?:er)? a trabajar)', re.I)
+ENCARGO_RE = re.compile(r'(encargo|oficina|tarea|seguimiento|chats?|plantillas?|asign\w*|trabajador\w*|pon(?:er)? a trabajar|atenci[oó]n|organiza\w*)', re.I)
 BD_RE = re.compile(r'(base de datos|\bbd\b|mysql|problemas? de (la )?base|diagnosti\w+|fallos? (de |en )?(la )?(tienda|bd|base))', re.I)
 CHAT_RE = re.compile(r'(responde(?:r)? (el |al )?chat|escribir (al |a (un |la )?cliente)|contesta(?:r)? (al )?cliente)', re.I)
+ATENCION_RE = re.compile(
+    r'(organiza(?:r)? (la )?atenci[oó]n|asigna(?:r)? (la )?(atenci[oó]n|chats?)|'
+    r'contesta(?:r)? a los clientes|atender (los )?chats?|cola de (atenci[oó]n|chats?))',
+    re.I,
+)
+LEARN_SETTINGS = (
+    'chat_enabled', 'chat_auto_reply', 'support_hours', 'store_notice', 'store_notice_enabled',
+    'home_banner', 'checkout_message', 'auto_renew_hint',
+)
 RESET_RE = re.compile(
     r'(borra(?:r)? (todas )?las tareas|limpia(?:r)? (la )?oficina|empezar de nuevo|empieza de nuevo|'
     r'reset(?:ear)? (la )?oficina|cancela(?:r)? (todas )?las tareas|limpiar tareas|vaciar tareas)',
@@ -227,7 +314,7 @@ def _wants_start(text: str) -> bool:
         return True
     if re.search(r'\blas mejoras\b', said) and re.search(r'\b(mencionad\w*|indicad\w*|propuest\w*|esas|dichas)\b', said):
         return True
-    if CHAT_RE.search(said) or BD_RE.search(said):
+    if CHAT_RE.search(said) or BD_RE.search(said) or ATENCION_RE.search(said) or ATENCION_RE.search(text or ''):
         return True
     if re.search(r'\b(trabajadores?|agentes?) (a )?trabajar\b', said):
         return True
@@ -319,11 +406,118 @@ TOOLS = [
          'horas': {'type': 'integer', 'enum': [6, 24, 72, 168]}},
          'required': ['empresa'], 'additionalProperties': False}},
     MONITOR_TOOL,
+    MEMORY_TOOL,
+    LEARN_TOOL,
 ]
 
 
 def enabled():
     return bool(os.getenv('ANTHROPIC_API_KEY')) and os.getenv('ELIOT_FREDDY_CHAT') != 'off'
+
+
+def _admin_conn():
+    try:
+        from app.eliot_store_feed import _admin_connect
+        return _admin_connect()
+    except Exception:
+        return None
+
+
+def load_company_memory(organization_id):
+    """[{key, content}] de eliot.company_memory; [] si no hay DB o tabla."""
+    conn = _admin_conn()
+    if not conn or not organization_id:
+        return []
+    try:
+        with conn:
+            found = conn.execute("SELECT to_regclass('eliot.company_memory')").fetchone()
+            if not found or not found[0]:
+                return []
+            rows = conn.execute(
+                "SELECT key, content FROM eliot.company_memory WHERE organization_id=%s ORDER BY key",
+                (str(organization_id),),
+            ).fetchall()
+        out = []
+        for key, content in rows or []:
+            if key in MEMORY_KEYS and isinstance(content, str) and content.strip():
+                out.append({'key': key, 'content': content.strip()[:2000]})
+        return out
+    except Exception as exc:
+        print('freddy_chat: memoria FALLÓ:', type(exc).__name__, flush=True)
+        return []
+
+
+def format_memory_block(items):
+    if not items:
+        return ''
+    lines = []
+    for it in items[:8]:
+        label = MEMORY_LABELS.get(it['key'], it['key'])
+        lines.append(f"- {label}: {it['content'][:400]}")
+    return '\n\nMemoria de la empresa (usa esto para contestar con el tono y la FAQ correctos):\n' + '\n'.join(lines)
+
+
+def save_company_memory(organization_id, key, content):
+    """Upsert admin de una clave de memoria. Devuelve (ok, mensaje)."""
+    if key not in MEMORY_KEYS:
+        return False, 'Clave de memoria no válida.'
+    body = (content or '').strip()
+    if not (1 <= len(body) <= 2000):
+        return False, 'El contenido debe tener entre 1 y 2000 caracteres.'
+    conn = _admin_conn()
+    if not conn:
+        return False, 'No hay base de datos para guardar la memoria.'
+    try:
+        with conn:
+            found = conn.execute("SELECT to_regclass('eliot.company_memory')").fetchone()
+            if not found or not found[0]:
+                return False, 'La memoria de empresa aún no está disponible en este servidor.'
+            owner = conn.execute(
+                """SELECT u.id FROM eliot.organization_memberships m
+                   JOIN eliot.users u ON u.id=m.user_id
+                   WHERE m.organization_id=%s AND m.status='active' AND m.role='owner'
+                   LIMIT 1""",
+                (str(organization_id),),
+            ).fetchone()
+            if not owner:
+                return False, 'No encuentro al propietario de la empresa.'
+            conn.execute(
+                """INSERT INTO eliot.company_memory(organization_id, key, content, updated_by, updated_at)
+                   VALUES (%s, %s, %s, %s, clock_timestamp())
+                   ON CONFLICT (organization_id, key) DO UPDATE
+                   SET content=EXCLUDED.content, updated_by=EXCLUDED.updated_by, updated_at=clock_timestamp()""",
+                (str(organization_id), key, body, owner[0]),
+            )
+        return True, f'Guardado «{MEMORY_LABELS.get(key, key)}» en la memoria de la empresa.'
+    except Exception as exc:
+        print('freddy_chat: guardar_memoria FALLÓ:', type(exc).__name__, flush=True)
+        return False, 'No pude guardar la memoria ahora mismo.'
+
+
+def learn_from_store(feed, organization_id, company):
+    """Conocimiento autorizado: memoria + settings públicos de la tienda."""
+    mem = load_company_memory(organization_id)
+    settings = {}
+    if feed:
+        try:
+            from app import eliot_store_improve as improve
+            for key in LEARN_SETTINGS:
+                val = improve.read_setting_value(feed, key)
+                if val is None:
+                    continue
+                settings[key] = (val if isinstance(val, str) else str(val))[:200]
+        except Exception:
+            pass
+    return {
+        'empresa': company,
+        'memoria': [{'clave': m['key'], 'etiqueta': MEMORY_LABELS.get(m['key'], m['key']), 'contenido': m['content'][:500]} for m in mem],
+        'tienda_web': settings,
+        'nota': (
+            'Usa memoria y textos de la tienda para redactar bien. '
+            'Si falta FAQ o tono, propón guardar_memoria tras aprender. '
+            'No inventes políticas que no aparezcan aquí.'
+        ),
+    }
 
 
 # ---------- Limpieza de lo que contesta el portal: campo por campo, nada pasa por defecto ----------
@@ -615,6 +809,28 @@ def run_tool(notifier, name, args, now, feeds, client_allowed=True):
             avisos.append({'gravedad': n['level'], 'aviso': title, 'casos': n['count'], 'propuesta': proposal})
         return {'empresa': e['company'], 'estado': 'portal', 'avisos': avisos[:20],
                 'nota': 'Esta empresa usa portal HTTP; no hay MySQL directo en Freddy.'}
+    if name == 'memoria_empresa':
+        org, e = _find(notifier, args.get('empresa'))
+        if e is None:
+            return {'error': 'No conozco esa empresa. Usa «empresas» para ver los nombres.'}
+        items = load_company_memory(org)
+        clave = args.get('clave')
+        if clave in MEMORY_KEYS:
+            items = [m for m in items if m['key'] == clave]
+        if not items:
+            return {
+                'empresa': e['company'], 'memoria': [],
+                'nota': 'Todavía no hay memoria guardada. Puedes proponer guardar_memoria (faq, brand_tone…).',
+            }
+        return {
+            'empresa': e['company'],
+            'memoria': [{'clave': m['key'], 'etiqueta': MEMORY_LABELS.get(m['key'], m['key']), 'contenido': m['content']} for m in items],
+        }
+    if name == 'aprender_tienda':
+        org, e = _find(notifier, args.get('empresa'))
+        if e is None or org not in feeds:
+            return {'error': 'No conozco esa empresa o no tiene tienda/portal conectado.'}
+        return learn_from_store(feeds.get(org), org, e['company'])
     return {'error': 'Herramienta desconocida.'}
 
 
@@ -671,6 +887,9 @@ class Chat:
                 reply = self._run_office_reset(p)
             elif kind == 'store_improve':
                 reply = self._run_store_improve(p)
+            elif kind == 'memory_save':
+                ok, msg = save_company_memory(p['org'], p['key'], p['content'])
+                reply = ('✅ ' + msg) if ok else ('Jefe, no he guardado nada: ' + msg)
             else:
                 result = act_on_portal(p['feed'], {**p['payload'], 'modo': 'ejecutar'})
                 if result is None:
@@ -814,7 +1033,7 @@ class Chat:
             titulo = str(args.get('titulo') or '').strip()
             if not (20 <= len(titulo) <= 160):
                 return {'error': 'Para encargo_oficina hace falta un título claro (20-160 caracteres).'}
-            detalle = str(args.get('detalle') or '')[:200]
+            detalle = str(args.get('detalle') or '')[:900]
             worker_id = args.get('worker_id')
             worker_label = str(args.get('trabajador') or '').strip()
             if worker_label and not worker_id:
@@ -910,7 +1129,74 @@ class Chat:
             }, feeds, now)
         if name == 'limpiar_oficina':
             return self._propose_office_reset(args, feeds, now)
+        if name == 'organizar_atencion':
+            return self._propose_organize(args, feeds, now)
+        if name == 'guardar_memoria':
+            return self._propose_memory(args, feeds, now)
         return {'error': 'Acción desconocida.'}
+
+    def _propose_organize(self, args, feeds, now):
+        org, e = self._resolve_empresa(args.get('empresa'), feeds)
+        if e is None or not org:
+            return {'error': 'Empresa no encontrada o sin acceso.'}
+        horas = args.get('horas') if args.get('horas') in (6, 24, 72, 168) else 24
+        incidencias = None
+        if org in feeds:
+            incidencias = ask_portal(feeds[org], 'incidencias', {'horas': horas})
+        n = 0
+        resumen_casos = ''
+        if isinstance(incidencias, dict):
+            casos = incidencias.get('casos') or incidencias.get('items') or incidencias.get('incidencias')
+            if isinstance(casos, list):
+                n = len(casos)
+                bits = []
+                for c in casos[:8]:
+                    if not isinstance(c, dict):
+                        continue
+                    quien = c.get('cliente') or c.get('nombre') or c.get('usuario') or c.get('ref') or 'cliente'
+                    motivo = c.get('motivo') or c.get('estado') or c.get('tipo') or 'pendiente'
+                    bits.append(f"{quien}: {motivo}")
+                resumen_casos = '; '.join(bits)[:500]
+            elif isinstance(incidencias.get('total'), (int, float)):
+                n = int(incidencias['total'])
+        mem = load_company_memory(org)
+        mem_hint = ', '.join(MEMORY_LABELS.get(m['key'], m['key']) for m in mem[:4]) or 'sin FAQ guardada aún'
+        extra = str(args.get('detalle') or '').strip()[:300]
+        titulo = f'Preparar respuestas a chats pendientes · {e["company"]}'[:160]
+        if len(titulo) < 20:
+            titulo = 'Preparar respuestas a chats de clientes'
+        detalle = (
+            f'Atención a clientes ({horas}h). Casos abiertos: {n}. '
+            f'Memoria disponible: {mem_hint}. '
+            'Redacta borradores con tono de marca y hechos verificados; no envíes al cliente: el jefe confirma el envío.'
+        )
+        if resumen_casos:
+            detalle += ' Casos: ' + resumen_casos
+        if extra:
+            detalle += ' ' + extra
+        return self._propose_start({
+            'empresa': e['company'], 'tipo': 'encargo_oficina', 'titulo': titulo,
+            'detalle': detalle[:900], 'trabajador': args.get('trabajador'),
+        }, feeds, now)
+
+    def _propose_memory(self, args, feeds, now):
+        org, e = self._resolve_empresa(args.get('empresa'), feeds)
+        if e is None or not org:
+            return {'error': 'Empresa no encontrada o sin acceso.'}
+        key = args.get('clave')
+        content = str(args.get('contenido') or '').strip()
+        if key not in MEMORY_KEYS:
+            return {'error': 'Clave no válida. Usa: ' + ', '.join(MEMORY_KEYS)}
+        if not (1 <= len(content) <= 2000):
+            return {'error': 'El contenido debe tener entre 1 y 2000 caracteres.'}
+        label = MEMORY_LABELS.get(key, key)
+        resumen = f'Voy a guardar en la memoria de «{e["company"]}» la clave «{label}»:\n«{content[:400]}»'
+        self.pending = {
+            'kind': 'memory_save', 'org': org, 'company': e['company'],
+            'key': key, 'content': content, 'resumen': resumen, 'until': now + CONFIRM_SECONDS,
+        }
+        return {'pendiente_de_confirmar': True, 'empresa': e['company'], 'resumen': resumen,
+                'instruccion': 'Copia el resumen y pregunta: «¿Lo hago? Responde sí o hazlo.». No está guardado todavía.'}
 
     def _propose_office_reset(self, args, feeds, now):
         org, e = self._resolve_empresa(args.get('empresa'), feeds)
@@ -962,10 +1248,18 @@ class Chat:
                 'resumen': resumen, 'until': now + CONFIRM_SECONDS,
             }
             return f"{resumen}\n\n¿Lo hago? Responde sí o hazlo."
+        # Organizar atención / asignar cola de chats a un trabajador.
+        if ATENCION_RE.search(plain) or ATENCION_RE.search(raw):
+            out = self._propose_organize({'empresa': empresa, 'detalle': raw[:300]}, feeds, now)
+            if out.get('error'):
+                return 'No pude preparar la atención a clientes: ' + str(out['error'])
+            resumen = out.get('resumen') or 'Voy a asignar la atención a clientes.'
+            return f"{resumen}\n\n¿Lo hago? Responde sí o hazlo."
         # Responder chat: sin mensaje concreto no se puede armar; pedir datos.
-        if CHAT_RE.search(plain) and not re.search(r'mejora|asign|trabajador|hazlo|aplic', plain):
+        if CHAT_RE.search(plain) and not re.search(r'mejora|asign|trabajador|hazlo|aplic|organiza', plain):
             return ('Jefe, para responder un chat dime a quién (nombre, teléfono o pedido) y el mensaje. '
-                    'Ejemplo: responde al cliente Ana: «Ya está resuelto».')
+                    'Ejemplo: responde al cliente Ana: «Ya está resuelto». '
+                    'Si quieres que un trabajador prepare la cola, di «organiza la atención».')
         # Diagnóstico BD → encargo con título de ops.
         if BD_RE.search(plain) and not re.search(r'mejora|settings|ftp', plain):
             titulo = f'Diagnosticar fallos MySQL y problemas de tienda · {empresa}'[:160]
@@ -1013,8 +1307,20 @@ class Chat:
         try:
             for _ in range(MAX_TURNS):
                 action_tools = ACTION_TOOLS_LIST if self.actions else []
+                mem_ctx = ''
+                if getattr(self, 'web_org', None):
+                    mem_ctx = format_memory_block(load_company_memory(self.web_org))
+                elif not self.context:
+                    known = _known(self.notifier)[:2]
+                    bits = []
+                    for org_id, entry in known:
+                        block = format_memory_block(load_company_memory(org_id))
+                        if block:
+                            bits.append(f'«{entry["company"]}»{block}')
+                    mem_ctx = '\n'.join(bits)[:1600]
+                system = SYSTEM + ('\n\n' + ACTIONS_PROMPT if self.actions else '') + ('\n\n' + self.context if self.context else '') + mem_ctx
                 response = self.client.beta.messages.create(
-                    model=MODEL, max_tokens=4000, system=SYSTEM + ('\n\n' + ACTIONS_PROMPT if self.actions else '') + ('\n\n' + self.context if self.context else ''),
+                    model=MODEL, max_tokens=4000, system=system,
                     tools=TOOLS + action_tools, messages=messages,
                     output_config={'effort': 'low'},
                     betas=['server-side-fallback-2026-07-01'], fallbacks='default')
@@ -1147,9 +1453,11 @@ def web_answer(subject, organization_id, owner_orgs, question, snapshot=None, co
     context = (
         f"Ahora hablas con el jefe en la web de La Factoría (Director virtual), dentro de la oficina de «{company}». "
         'Si no nombra otra empresa, es esta. Aquí sí puedes usar listas cortas con guiones, pero no tablas. '
-        'Si pide mejorar, asignar, poner a trabajar, responder chat o problemas de BD: usa las herramientas de acción. '
-        'Nunca digas que no puedes aplicar cambios desde aquí.'
+        'Si pide mejorar, asignar, organizar atención, poner a trabajar, responder chat o problemas de BD: usa las herramientas de acción. '
+        'Nunca digas que no puedes aplicar cambios desde aquí. '
+        'Para contestar bien a clientes: memoria_empresa + aprender_tienda + conversacion/incidencias; luego responder_chat_tienda u organizar_atencion.'
     )
+    context += format_memory_block(load_company_memory(org))
     context += office_context(snapshot)
     key = (subject, org)
     with _web_lock:
