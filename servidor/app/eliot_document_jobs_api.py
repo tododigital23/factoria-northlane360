@@ -9,7 +9,7 @@ from app.eliot_tool_control_api import StrictRequest, _cursor, _owner
 router = APIRouter(prefix="/v1/me/organizations", tags=["durable-documents"])
 
 
-def enabled_for(org):
+def enabled_for(org, *, subject: str | None = None):
     """Cola durable: allowlist legacy O Motor IA por empresa.
 
     Opt-out duro: ELIOT_DURABLE_DOCUMENT_ENABLED=false.
@@ -21,7 +21,7 @@ def enabled_for(org):
     if os.getenv("ELIOT_DURABLE_DOCUMENT_ENABLED") == "true" and str(org) in allowed:
         return True
     from app.eliot_analysis_executor import is_enabled_for
-    return is_enabled_for(str(org))
+    return is_enabled_for(str(org), subject=subject)
 
 
 class EnqueueDocumentJob(StrictRequest):
@@ -50,7 +50,7 @@ def capability(organization_id: UUID, authorization: str | None = Header(default
     subject = _owner(organization_id, authorization, write=False)
     ready = False
     objective_ready = False
-    if enabled_for(organization_id):
+    if enabled_for(organization_id, subject=subject):
         with _cursor(subject) as cur:
             cur.execute("SELECT to_regprocedure('eliot.owner_enqueue_document_job(uuid,uuid,uuid,uuid,uuid,uuid)')")
             row = cur.fetchone()
@@ -68,7 +68,7 @@ def capability(organization_id: UUID, authorization: str | None = Header(default
 def enqueue(organization_id: UUID, task_id: UUID, body: EnqueueDocumentJob,
             authorization: str | None = Header(default=None)):
     subject = _owner(organization_id, authorization, write=True)
-    if not enabled_for(organization_id):
+    if not enabled_for(organization_id, subject=subject):
         raise HTTPException(503, "Durable document queue disabled")
     from app import eliot_break
     eliot_break.require_working(subject, organization_id)

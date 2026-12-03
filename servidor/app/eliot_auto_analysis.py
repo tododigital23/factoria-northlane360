@@ -70,7 +70,8 @@ def start_for_owner_task(organization_id, task_id, worker_id, subject: str) -> d
         out["reason"] = "on_break" if code == 409 else "break_check_failed"
         return out
 
-    openai_ok = is_enabled_for(org)
+    # Mismo interruptor que Gestionar empresa (subject → my_organization_ai_motor).
+    openai_ok = is_enabled_for(org, subject=subject)
     freddy_ok = freddy_draft_available()
     if not openai_ok and not freddy_ok:
         out["reason"] = "executor_disabled"
@@ -88,6 +89,14 @@ def start_for_owner_task(organization_id, task_id, worker_id, subject: str) -> d
             with conn.transaction():
                 with conn.cursor() as cur:
                     cur.execute("SELECT set_config('app.verified_subject',%s,true)", (subject,))
+                    # Si el agente sigue inactive, 045/approve lo pasa a idle; sin 045 intentamos aquí.
+                    try:
+                        cur.execute(
+                            "SELECT eliot.owner_set_worker_availability(%s,%s,%s,%s)",
+                            (org, worker, "idle", uuid4()),
+                        )
+                    except Exception:
+                        pass
                     cur.execute(
                         "SELECT eliot.owner_approve_analysis_draft(%s,%s,%s,%s)",
                         (org, task, worker, approval_key),

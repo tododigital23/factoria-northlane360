@@ -1,9 +1,10 @@
 """Almacén SQL portable (MySQL, MariaDB, SQLite, SQL Server) para La Factoría.
 
 Reproduce las funciones que usa la oficina, el holding, la memoria, las rutinas,
-los observadores y el modo descanso. El aislamiento entre empresas lo hace Python
-(el sujeto verificado de cada petición), no RLS. El trabajo documental y GitHub
-siguen exigiendo PostgreSQL nativo: to_regprocedure de esas firmas devuelve vacío.
+los observadores, el modo descanso y el borrador de análisis (approve/claim/finish).
+El aislamiento entre empresas lo hace Python (el sujeto verificado de cada petición),
+no RLS. El trabajo documental y GitHub siguen exigiendo PostgreSQL nativo:
+to_regprocedure de esas firmas devuelve vacío.
 """
 from __future__ import annotations
 
@@ -66,6 +67,13 @@ IMPLEMENTED = {
     "eliot.company_on_break(uuid)",
     "eliot.my_organization_ai_motor(uuid)", "eliot.owner_set_organization_ai_motor(uuid,boolean)",
     "eliot.organization_ai_motor_enabled(uuid)",
+    "eliot.owner_approve_analysis_draft(uuid,uuid,uuid,uuid)",
+    "eliot.owner_revoke_analysis_draft(uuid,uuid,uuid)",
+    "eliot.my_analysis_approvals(uuid,uuid)",
+    "eliot.owner_claim_analysis_run(uuid,uuid,uuid,uuid)",
+    "eliot.owner_finish_analysis_run(uuid,uuid,text,text,text)",
+    "eliot.my_analysis_runs(uuid,uuid)",
+    "eliot.list_motor_enabled_organizations()",
     "eliot.owner_create_viewer_invite(uuid,text,text,integer)", "eliot.redeem_viewer_invite(text)",
     "eliot.owner_viewers(uuid)", "eliot.owner_revoke_viewer(uuid,uuid)",
     "eliot.my_viewer_owner_subject()", "eliot.viewer_invite_is_open(text)",
@@ -85,6 +93,15 @@ def _uid():
 
 def _now():
     return datetime.now(timezone.utc)
+
+
+def _ts(value):
+    """SQLite often returns naive datetimes; compare in UTC."""
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value
 
 
 class User(Base):
@@ -314,6 +331,43 @@ class AiMotor(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class AnalysisApproval(Base):
+    __tablename__ = "eliot_analysis_approvals"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uid)
+    organization_id: Mapped[str] = mapped_column(String(36), index=True)
+    task_id: Mapped[str] = mapped_column(String(36), index=True)
+    worker_id: Mapped[str] = mapped_column(String(36))
+    approved_by: Mapped[str] = mapped_column(String(36))
+    action_key: Mapped[str] = mapped_column(String(36))
+    capability: Mapped[str] = mapped_column(String(40), default="analysis_draft_v1")
+    state: Mapped[str] = mapped_column(String(20), default="approved")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revocation_key: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    __table_args__ = (UniqueConstraint("organization_id", "action_key"),)
+
+
+class AnalysisRun(Base):
+    __tablename__ = "eliot_analysis_runs"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uid)
+    organization_id: Mapped[str] = mapped_column(String(36), index=True)
+    task_id: Mapped[str] = mapped_column(String(36), index=True)
+    worker_id: Mapped[str] = mapped_column(String(36))
+    approval_id: Mapped[str] = mapped_column(String(36))
+    requested_by: Mapped[str] = mapped_column(String(36))
+    request_key: Mapped[str] = mapped_column(String(36))
+    status: Mapped[str] = mapped_column(String(20), default="running")
+    result_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    __table_args__ = (
+        UniqueConstraint("organization_id", "approval_id"),
+        UniqueConstraint("organization_id", "request_key"),
+    )
+
+
 class Viewer(Base):
     __tablename__ = "eliot_holding_viewers"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uid)
@@ -384,10 +438,29 @@ def reset_engine():
         _engine = None
 
 
+def _backfill_company_motor_and_idle(engine):
+    """045 portable: motor ON si falta fila; idle si hay tarea pending asignada."""
+    with Session(engine) as session:
+        org_ids = {o.id for o in session.scalars(select(Organization)).all()}
+        retired = {r.organization_id for r in session.scalars(select(Retired)).all()}
+        for oid in org_ids - retired:
+            if session.get(AiMotor, oid) is None:
+                session.add(AiMotor(organization_id=oid, enabled=True))
+        pending = session.scalars(select(Task).where(Task.status == "pending")).all()
+        for task in pending:
+            if not task.assignee_worker_id:
+                continue
+            w = session.get(Worker, task.assignee_worker_id)
+            if w and w.organization_id == task.organization_id and w.operating_state == "inactive":
+                w.operating_state = "idle"
+        session.commit()
+
+
 def migrate(engine_name=None, params=None):
     engine = get_engine(engine_name, params)
     Base.metadata.create_all(engine)
     bootstrap(engine)
+    _backfill_company_motor_and_idle(engine)
     return engine
 
 
@@ -538,6 +611,9 @@ class PortableConnection:
             "my_company_activity": ("event_id", "task_id", "task_title", "department_id", "department_name",
                                     "event_type", "event_message", "event_time"),
             "my_worker_state_events": ("event_id", "previous_state", "new_state", "created_at"),
+            "my_analysis_approvals": ("approval_id", "worker_id", "approval_state", "created_at", "expires_at"),
+            "my_analysis_runs": ("run_id", "run_status", "run_result", "run_error", "started_at", "finished_at"),
+            "owner_claim_analysis_run": ("run_id", "should_execute", "run_status", "task_title"),
         }.get(name)
         if not keys:
             return rows
@@ -700,7 +776,7 @@ class PortableConnection:
         return [(after,)]
 
     def fn_owner_assign_task(self, org, task, worker, key):
-        self._member(org, owner=True)
+        user = self._member(org, owner=True)
         if key is None:
             raise db.errors.InvalidParameterValue("Idempotency key required")
         row = self.session.scalar(select(Task).where(Task.organization_id == str(org), Task.id == str(task)))
@@ -716,6 +792,19 @@ class PortableConnection:
             if w is None or w.department_id != row.department_id:
                 raise db.errors.InvalidParameterValue("Worker unavailable")
             wname = w.display_name
+            # Asignar deja al agente listo para el borrador (claim exige idle).
+            if w.operating_state == "inactive":
+                before = w.operating_state
+                w.operating_state = "idle"
+                prior = self.session.scalar(select(WorkerStateEvent).where(
+                    WorkerStateEvent.organization_id == str(org),
+                    WorkerStateEvent.worker_id == str(worker),
+                    WorkerStateEvent.action_key == str(key)))
+                if prior is None:
+                    self.session.add(WorkerStateEvent(
+                        organization_id=str(org), worker_id=str(worker),
+                        actor_user_id=user.id, previous_state=before, new_state="idle",
+                        action_key=str(key)))
         row.assignee_worker_id = str(worker) if worker else None
         row.updated_at = _now()
         self.session.add(TaskEvent(organization_id=str(org), task_id=str(task),
@@ -1192,6 +1281,228 @@ class PortableConnection:
     def fn_organization_ai_motor_enabled(self, org):
         row = self.session.get(AiMotor, str(org))
         return [(bool(row and row.enabled),)]
+
+    def fn_list_motor_enabled_organizations(self):
+        retired = {r.organization_id for r in self.session.scalars(select(Retired)).all()}
+        rows = self.session.scalars(select(AiMotor).where(AiMotor.enabled.is_(True))).all()
+        return [(_as_uuid(r.organization_id),) for r in rows if r.organization_id not in retired]
+
+    def _expire_stale_approvals(self, org, task):
+        now = _now()
+        rows = self.session.scalars(select(AnalysisApproval).where(
+            AnalysisApproval.organization_id == str(org),
+            AnalysisApproval.task_id == str(task),
+            AnalysisApproval.state == "approved",
+        )).all()
+        for row in rows:
+            if _ts(row.expires_at) <= now:
+                row.state = "expired"
+
+    def fn_owner_approve_analysis_draft(self, org, task, worker, key):
+        user = self._member(org, owner=True)
+        if key is None or worker is None:
+            raise db.errors.InvalidParameterValue("Worker and request key required")
+        row = self.session.scalar(select(Task).where(
+            Task.organization_id == str(org), Task.id == str(task)))
+        if row is None:
+            raise db.errors.InvalidParameterValue("Task not found")
+        saved = self.session.scalar(select(AnalysisApproval).where(
+            AnalysisApproval.organization_id == str(org),
+            AnalysisApproval.action_key == str(key)))
+        if saved:
+            if (saved.task_id != str(task) or saved.worker_id != str(worker)
+                    or saved.approved_by != user.id):
+                raise db.errors.InvalidParameterValue("Conflicting approval retry")
+            return [(_as_uuid(saved.id),)]
+        if row.status != "pending" or row.assignee_worker_id != str(worker):
+            raise db.errors.InvalidParameterValue(
+                "Task must be pending and assigned to selected worker")
+        w = self.session.scalar(select(Worker).where(
+            Worker.organization_id == str(org), Worker.id == str(worker),
+            Worker.department_id == row.department_id))
+        if w is None:
+            raise db.errors.InvalidParameterValue("Assigned worker must be available")
+        if w.operating_state == "inactive":
+            before = w.operating_state
+            w.operating_state = "idle"
+            prior = self.session.scalar(select(WorkerStateEvent).where(
+                WorkerStateEvent.organization_id == str(org),
+                WorkerStateEvent.worker_id == str(worker),
+                WorkerStateEvent.action_key == str(key)))
+            if prior is None:
+                self.session.add(WorkerStateEvent(
+                    organization_id=str(org), worker_id=str(worker),
+                    actor_user_id=user.id, previous_state=before, new_state="idle",
+                    action_key=str(key)))
+        if w.operating_state != "idle":
+            raise db.errors.InvalidParameterValue("Assigned worker must be available")
+        self._expire_stale_approvals(org, task)
+        live = self.session.scalars(select(AnalysisApproval).where(
+            AnalysisApproval.organization_id == str(org),
+            AnalysisApproval.task_id == str(task),
+            AnalysisApproval.state == "approved",
+        )).all()
+        if any(_ts(a.expires_at) > _now() for a in live):
+            raise db.errors.InvalidParameterValue(
+                "An unexpired approval already exists for this task")
+        approval = AnalysisApproval(
+            organization_id=str(org), task_id=str(task), worker_id=str(worker),
+            approved_by=user.id, action_key=str(key),
+            expires_at=_now() + timedelta(minutes=15),
+        )
+        self.session.add(approval)
+        self.session.flush()
+        self.session.add(TaskEvent(
+            organization_id=str(org), task_id=str(task), worker_id=str(worker),
+            event_type="reported",
+            message="Owner approved one analysis draft, expiring in 15 minutes; no execution started",
+            action_key=str(key),
+        ))
+        return [(_as_uuid(approval.id),)]
+
+    def fn_owner_revoke_analysis_draft(self, org, approval, key):
+        self._member(org, owner=True)
+        if key is None:
+            raise db.errors.InvalidParameterValue("Request key required")
+        row = self.session.scalar(select(AnalysisApproval).where(
+            AnalysisApproval.organization_id == str(org),
+            AnalysisApproval.id == str(approval)))
+        if row is None:
+            raise db.errors.InvalidParameterValue("Approval not found")
+        if row.state == "revoked":
+            if row.revocation_key != str(key):
+                raise db.errors.InvalidParameterValue("Conflicting revocation retry")
+            return [("revoked",)]
+        if row.state == "expired" or (row.state == "approved" and _ts(row.expires_at) <= _now()):
+            if row.state == "approved":
+                row.state = "expired"
+            return [("expired",)]
+        if row.state != "approved":
+            raise db.errors.InvalidParameterValue("Approval not revocable")
+        row.state = "revoked"
+        row.revoked_at = _now()
+        row.revocation_key = str(key)
+        self.session.add(TaskEvent(
+            organization_id=str(org), task_id=row.task_id, worker_id=row.worker_id,
+            event_type="reported",
+            message="Owner revoked the unconsumed analysis approval; no execution started",
+            action_key=str(key),
+        ))
+        return [("revoked",)]
+
+    def fn_my_analysis_approvals(self, org, task):
+        self._member(org, owner=True)
+        rows = self.session.scalars(select(AnalysisApproval).where(
+            AnalysisApproval.organization_id == str(org),
+            AnalysisApproval.task_id == str(task),
+        ).order_by(AnalysisApproval.created_at.desc()).limit(20)).all()
+        now = _now()
+        out = []
+        for a in rows:
+            state = "expired" if a.state == "approved" and _ts(a.expires_at) <= now else a.state
+            out.append((
+                _as_uuid(a.id), _as_uuid(a.worker_id), state, a.created_at, a.expires_at,
+            ))
+        return out
+
+    def fn_owner_claim_analysis_run(self, org, task, approval, request_key):
+        user = self._member(org, owner=True)
+        if request_key is None or approval is None:
+            raise db.errors.InvalidParameterValue("Missing execution request key or approval")
+        t = self.session.scalar(select(Task).where(
+            Task.organization_id == str(org), Task.id == str(task)))
+        if t is None:
+            raise db.errors.InvalidParameterValue("Task not found")
+        existing = self.session.scalar(select(AnalysisRun).where(
+            AnalysisRun.organization_id == str(org),
+            AnalysisRun.request_key == str(request_key)))
+        if existing:
+            if (existing.approval_id != str(approval) or existing.task_id != str(task)
+                    or existing.requested_by != user.id):
+                raise db.errors.InvalidParameterValue("Conflicting execution retry")
+            return [(_as_uuid(existing.id), False, existing.status, t.title)]
+        a = self.session.scalar(select(AnalysisApproval).where(
+            AnalysisApproval.organization_id == str(org),
+            AnalysisApproval.id == str(approval)))
+        if a is None:
+            raise db.errors.InvalidParameterValue("Approval not in authorized organization")
+        if (a.state != "approved" or _ts(a.expires_at) <= _now()
+                or a.capability != "analysis_draft_v1"
+                or a.task_id != str(task) or a.approved_by != user.id):
+            raise db.errors.InvalidParameterValue(
+                "Approval revoked, expired, consumed or mismatched")
+        if t.status != "pending" or t.assignee_worker_id != a.worker_id:
+            raise db.errors.InvalidParameterValue(
+                "Task is not pending with its approved worker")
+        w = self.session.scalar(select(Worker).where(
+            Worker.organization_id == str(org), Worker.id == a.worker_id,
+            Worker.department_id == t.department_id))
+        if w is None or w.operating_state != "idle":
+            raise db.errors.InvalidParameterValue("Worker is not available")
+        a.state = "claimed"
+        run = AnalysisRun(
+            organization_id=str(org), task_id=str(task), worker_id=a.worker_id,
+            approval_id=a.id, requested_by=user.id, request_key=str(request_key),
+        )
+        self.session.add(run)
+        self.session.flush()
+        self.session.add(TaskEvent(
+            organization_id=str(org), task_id=str(task), worker_id=a.worker_id,
+            event_type="progress",
+            message="Read-only analysis request claimed; provider call is bounded, no external tools",
+            action_key=str(request_key),
+        ))
+        return [(_as_uuid(run.id), True, "running", t.title)]
+
+    def fn_owner_finish_analysis_run(self, org, run, status, text, error_code):
+        user = self._member(org, owner=True)
+        row = self.session.scalar(select(AnalysisRun).where(
+            AnalysisRun.organization_id == str(org), AnalysisRun.id == str(run)))
+        if row is None or row.requested_by != user.id:
+            raise db.errors.InvalidParameterValue("Run unavailable")
+        ok_fail = {"provider_error", "rate_limited", "invalid_response", "internal_error"}
+        if status not in ("completed", "failed"):
+            raise db.errors.InvalidParameterValue("Invalid completion payload")
+        if status == "completed" and (
+                text is None or not (1 <= len(text) <= 4000) or error_code is not None):
+            raise db.errors.InvalidParameterValue("Invalid completion payload")
+        if status == "failed" and (
+                text is not None or error_code is None or error_code not in ok_fail):
+            raise db.errors.InvalidParameterValue("Invalid completion payload")
+        if row.status != "running":
+            if (row.status != status or row.result_text != text
+                    or row.error_code != error_code):
+                raise db.errors.InvalidParameterValue("Conflicting completion retry")
+            return [(row.status,)]
+        row.status = status
+        row.result_text = text
+        row.error_code = error_code
+        row.finished_at = _now()
+        approval = self.session.scalar(select(AnalysisApproval).where(
+            AnalysisApproval.organization_id == str(org),
+            AnalysisApproval.id == row.approval_id,
+            AnalysisApproval.state == "claimed"))
+        if approval is None:
+            raise db.errors.InvalidParameterValue("Approval no longer claimed")
+        approval.state = "finished" if status == "completed" else "failed"
+        self.session.add(TaskEvent(
+            organization_id=str(org), task_id=row.task_id, worker_id=row.worker_id,
+            event_type="reported" if status == "completed" else "failed",
+            message=("Read-only analysis draft recorded; task remains pending for review"
+                     if status == "completed"
+                     else "Read-only analysis attempt failed; task remains pending"),
+        ))
+        return [(status,)]
+
+    def fn_my_analysis_runs(self, org, task):
+        self._member(org, owner=True)
+        rows = self.session.scalars(select(AnalysisRun).where(
+            AnalysisRun.organization_id == str(org),
+            AnalysisRun.task_id == str(task),
+        ).order_by(AnalysisRun.started_at.desc()).limit(20)).all()
+        return [(
+            _as_uuid(r.id), r.status, r.result_text, r.error_code, r.started_at, r.finished_at,
+        ) for r in rows]
 
     def fn_owner_create_viewer_invite(self, holding_id, label, token_hash, hours):
         user = self._holding_actor(holding_id)

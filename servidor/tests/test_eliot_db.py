@@ -156,3 +156,60 @@ def test_portable_hides_document_functions(monkeypatch, tmp_path):
             cur.execute("SELECT to_regprocedure(%s)", ("eliot.owner_enqueue_document_job(uuid,uuid,uuid,uuid,uuid,uuid)",))
             assert cur.fetchone()[0] is None
     portable.reset_engine()
+
+
+def test_portable_analysis_approve_claim_finish(monkeypatch, tmp_path):
+    portable.reset_engine()
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///" + str(tmp_path / "a.db").replace("\\", "/"))
+    monkeypatch.setenv("ELIOT_DB_STRICT_ACCOUNTS", "off")
+    monkeypatch.setenv("ELIOT_AUTO_PROVISION_USER", "on")
+    monkeypatch.setenv("ELIOT_BOOTSTRAP_SUBJECT", "auth|owner")
+    params = db.identity_params()
+    try:
+        with db.connect(**params) as conn:
+            with conn.transaction():
+                with conn.cursor() as cur:
+                    cur.execute("SELECT set_config('app.verified_subject', %s, true)", ("auth|owner",))
+                    cur.execute("SELECT to_regprocedure(%s)",
+                                ("eliot.owner_claim_analysis_run(uuid,uuid,uuid,uuid)",))
+                    assert cur.fetchone()[0]
+                    cur.execute("SELECT * FROM eliot.my_holding()")
+                    hid = cur.fetchone()[0]["id"]
+                    cur.execute("SELECT eliot.owner_provision_company(%s,%s,%s,%s,%s,%s,%s,%s)",
+                                (hid, "Net Analítica", "Net", "Prueba de borrador de análisis.",
+                                 None, None, ["orders"], uuid4()))
+                    org = cur.fetchone()[0]["organization_id"]
+                    cur.execute(
+                        "SELECT worker_id, department_id FROM eliot.my_workers(%s)", (org,))
+                    worker_id, dept_id = cur.fetchone()[:2]
+                    cur.execute(
+                        "SELECT eliot.owner_set_worker_availability(%s,%s,%s,%s)",
+                        (org, worker_id, "idle", uuid4()))
+                    cur.execute(
+                        "SELECT eliot.create_task_for_owner(%s,%s,%s,%s,%s)",
+                        (org, dept_id, worker_id, "Verificar pedidos", uuid4()))
+                    task_id = cur.fetchone()[0]
+                    cur.execute(
+                        "SELECT eliot.owner_approve_analysis_draft(%s,%s,%s,%s)",
+                        (org, task_id, worker_id, uuid4()))
+                    approval_id = cur.fetchone()[0]
+                    cur.execute(
+                        "SELECT run_id, should_execute, run_status, task_title "
+                        "FROM eliot.owner_claim_analysis_run(%s,%s,%s,%s)",
+                        (org, task_id, approval_id, uuid4()))
+                    run_id, should_execute, run_status, title = cur.fetchone()
+                    assert should_execute is True and run_status == "running"
+                    assert title == "Verificar pedidos"
+                    draft = "Borrador de prueba sobre verificar pedidos."
+                    cur.execute(
+                        "SELECT eliot.owner_finish_analysis_run(%s,%s,%s,%s,%s)",
+                        (org, run_id, "completed", draft, None))
+                    assert cur.fetchone()[0] == "completed"
+                    cur.execute(
+                        "SELECT run_id, run_status, run_result FROM eliot.my_analysis_runs(%s,%s)",
+                        (org, task_id))
+                    listed = cur.fetchone()
+                    assert str(listed[0]) == str(run_id)
+                    assert listed[1] == "completed" and listed[2] == draft
+    finally:
+        portable.reset_engine()

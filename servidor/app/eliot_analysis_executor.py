@@ -19,7 +19,8 @@ NOTICE_DB = (
     "Este paso NO cambia la tienda: es un informe para revisar. "
     "Para aplicar una mejora: Operación tienda o Telegram «mejora» y confirma con «sí».\n\n"
 )
-MAX_REPORT_CHARS = 4500
+# 017 exige result_text BETWEEN 1 AND 4000; no generar por encima o falla el finish.
+MAX_REPORT_CHARS = 4000
 MAX_DB_CHARS = 8000
 
 

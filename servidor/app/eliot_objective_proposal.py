@@ -57,9 +57,9 @@ class ProposedPlan(StrictRequest):
         return self
 
 
-def enabled(org):
+def enabled(org, *, subject: str | None = None):
     from app.eliot_analysis_executor import is_enabled_for
-    return is_enabled_for(str(org)) and budget.enabled()
+    return is_enabled_for(str(org), subject=subject) and budget.enabled()
 
 
 def unique_object(pairs):
@@ -98,7 +98,7 @@ def parse_proposal(payload, count):
 
 
 def generate(org, subject, body):
-    if not enabled(org):
+    if not enabled(org, subject=subject):
         raise HTTPException(503, 'Objective proposal unavailable')
     if not reserve_model_request(str(org)):
         raise HTTPException(429, 'Objective proposal request limit reached')

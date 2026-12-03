@@ -100,6 +100,11 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
    setError("La tarea no está pending; no se puede generar un borrador nuevo.");
    return;
   }
+  // inactive→idle lo hace authorize/assign en servidor; solo bloquea estados operativos.
+  if(workerState&&workerState!=="idle"&&workerState!=="inactive"){
+   setError("El responsable está en «"+workerState+"». Espera a que termine o déjalo idle en Trabajadores IA.");
+   return;
+  }
   if(cap!==null&&cap.enabled===false){
    setError(cap.detail||"Motor IA apagado o sin OpenAI. Actívalo en Gestionar empresa → Perfil (esta empresa).");
    return;
@@ -107,8 +112,10 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
   setBusy(true);setError("");setStatus("");
   try{
    const access=await token(true);
-   let approvalId=approval?.id;
-   if(!approvalId){
+   // Siempre pedir autorización fresca (o reutilizar solo la vigente del servidor).
+   // No confiar en approval en memoria tras un fallo de claim.
+   let approvalId:string|undefined;
+   {
     const key=crypto.randomUUID();
     const resp=await fetch(taskBase+"/analysis-approvals",{
      method:"POST",
@@ -141,8 +148,12 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
     body:JSON.stringify({approval_id:approvalId,request_key:runKey})
    });
    if(!res.ok){
+    setApproval(null);
     let detail="";
     try{const b:unknown=await res.json();if(b&&typeof b==="object"&&typeof (b as {detail?:unknown}).detail==="string")detail=(b as {detail:string}).detail;}catch{/* */}
+    if(detail==="Analysis claim unavailable"){
+     detail="No se pudo reservar el borrador. Comprueba que el agente esté idle y reintenta.";
+    }
     if(res.status===503){
      throw Error(detail||"Motor IA apagado o sin OpenAI en la plataforma. Actívalo en Gestionar empresa → Perfil → Motor IA (esta empresa).");
     }
@@ -161,6 +172,7 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
    // No borrar el mensaje de estado al refrescar.
    await refresh({clearError:false});
   }catch(err){
+   setApproval(null);
    setError(err instanceof Error?err.message:"No se pudo generar el borrador.");
   }finally{setBusy(false);}
  }

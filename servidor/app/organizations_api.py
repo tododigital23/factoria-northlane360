@@ -1093,6 +1093,22 @@ class AnalysisDraftApprovalRequest(BaseModel):
 class AnalysisDraftRevocationRequest(BaseModel):
     request_key: UUID
 
+
+def _analysis_claim_conflict_es(exc) -> str:
+    raw = str(exc).split("\n", 1)[0].strip().lower()
+    if "worker is not available" in raw or "must be available" in raw:
+        return "El responsable no está idle. Actívalo en Trabajadores IA y reintenta."
+    if "not pending" in raw or "assigned to selected" in raw:
+        return "La tarea debe estar pending y asignada al trabajador autorizado."
+    if "unexpired approval" in raw:
+        return "Ya hay una autorización vigente para esta tarea. Usa «Reintentar borrador»."
+    if "revoked" in raw or "expired" in raw or "consumed" in raw or "mismatched" in raw:
+        return "La autorización caducó, se usó o no coincide. Autoriza de nuevo o reintenta."
+    if "conflicting" in raw:
+        return "Conflicto al reutilizar la clave de ejecución. Reintenta con un borrador nuevo."
+    return "Autorización inválida, caducada, revocada o ya consumida."
+
+
 def _require_approval_scope(authorization: str | None) -> str:
     subject = verified_identity(authorization)
     token = authorization[7:].strip()
@@ -1170,15 +1186,23 @@ def approve_analysis_draft(
                 "task_id":str(task_id), "worker_id":str(body.worker_id),
                 "capability":"analysis_draft_v1", "execution_started":False}
     except psycopg.errors.InsufficientPrivilege:
-        raise HTTPException(status_code=403, detail="Not authorized to approve an analysis") from None
+        raise HTTPException(status_code=403, detail="No autorizado para aprobar un análisis") from None
     except psycopg.errors.InvalidParameterValue as exc:
-        hint = str(exc).split("\n", 1)[0].strip()[:180]
+        raise HTTPException(status_code=409, detail=_analysis_claim_conflict_es(exc)) from None
+    except psycopg.errors.UndefinedFunction:
         raise HTTPException(
-            status_code=409,
-            detail=hint or "Approval conflict or worker not available",
+            status_code=503,
+            detail="Falta la función de autorización de análisis en la base (migración 016).",
         ) from None
-    except (psycopg.Error,OSError,RuntimeError):
-        raise HTTPException(status_code=503, detail="Analysis approval unavailable") from None
+    except (psycopg.Error,OSError,RuntimeError) as exc:
+        hint = str(exc).split("\n", 1)[0].strip()[:160]
+        print("analysis approval FALLÓ:", type(exc).__name__, hint, flush=True)
+        raise HTTPException(
+            status_code=503,
+            detail=("No se pudo crear la autorización"
+                    + (f": {hint}" if hint else "")
+                    + ". Si el agente no está idle, actívalo en Trabajadores IA."),
+        ) from None
 
 @router.get("/organizations/{organization_id}/tasks/{task_id}/execution/analysis-approvals")
 def list_analysis_draft_approvals(
@@ -1271,7 +1295,7 @@ def execute_approved_analysis(
                     )
                     result=cur.fetchone()
         if result is None:
-            raise HTTPException(status_code=503,detail="Execution claim not confirmed")
+            raise HTTPException(status_code=503,detail="No se confirmó la reserva del análisis")
         run_id,should_execute,run_state,title=result
         # A completed request key never invokes the external provider again,
         # even after retries and network disconnects.
@@ -1281,11 +1305,23 @@ def execute_approved_analysis(
     except HTTPException:
         raise
     except psycopg.errors.InsufficientPrivilege:
-        raise HTTPException(status_code=403,detail="Not authorized to execute an analysis") from None
-    except (psycopg.errors.InvalidParameterValue,psycopg.errors.UniqueViolation):
-        raise HTTPException(status_code=409,detail="Approval invalid, expired, revoked or already consumed") from None
-    except (psycopg.Error,OSError,RuntimeError):
-        raise HTTPException(status_code=503,detail="Analysis claim unavailable") from None
+        raise HTTPException(status_code=403,detail="No autorizado para ejecutar el análisis") from None
+    except (psycopg.errors.InvalidParameterValue,psycopg.errors.UniqueViolation) as exc:
+        raise HTTPException(status_code=409,detail=_analysis_claim_conflict_es(exc)) from None
+    except psycopg.errors.UndefinedFunction:
+        raise HTTPException(
+            status_code=503,
+            detail="Falta la función de análisis en la base (migración 017 / almacén portable).",
+        ) from None
+    except (psycopg.Error,OSError,RuntimeError) as exc:
+        hint=str(exc).split("\n",1)[0].strip()[:160]
+        print("analysis claim FALLÓ:", type(exc).__name__, hint, flush=True)
+        raise HTTPException(
+            status_code=503,
+            detail=("No se pudo reservar el borrador"
+                    + (f": {hint}" if hint else "")
+                    + ". Si el agente no está idle, actívalo en Trabajadores IA."),
+        ) from None
 
     # No locks or DB transactions held over a slow network provider request.
     from app.eliot_durable_budget import enabled as durable_enabled

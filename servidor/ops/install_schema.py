@@ -57,6 +57,7 @@ ORDER = (
     SQL_DIR / "042_company_connectors.sql",
     SQL_DIR / "043_analysis_approval_expiry_fix.sql",
     SQL_DIR / "044_organization_ai_motor.sql",
+    SQL_DIR / "045_company_motor_assign_idle.sql",
 )
 
 
@@ -87,11 +88,12 @@ END $$;
         log("BYPASSRLS no se pudo aplicar (%s: %s)" % (type(exc).__name__, exc))
 
 
-def _ensure_sql_file(cur, filename, marker_table):
-    """Aplica una migración numerada si su tabla clave aún no existe (instalaciones Railway ya sembradas)."""
+def _ensure_sql_file(cur, filename, marker):
+    """Aplica una migración si su marcador (tabla o función con paréntesis) aún no existe."""
     try:
-        reg = marker_table if "." in marker_table else "eliot." + marker_table
-        cur.execute("SELECT to_regclass(%s)", (reg,))
+        reg = marker if "." in marker else "eliot." + marker
+        check = "SELECT to_regprocedure(%s) IS NOT NULL" if "(" in reg else "SELECT to_regclass(%s) IS NOT NULL"
+        cur.execute(check, (reg,))
         if cur.fetchone()[0]:
             return
         path = SQL_DIR / filename
@@ -182,6 +184,7 @@ $$;
             _ensure_my_organizations(cur)
             _ensure_sql_file(cur, "042_company_connectors.sql", "eliot.company_connectors")
             _ensure_sql_file(cur, "044_organization_ai_motor.sql", "eliot.organization_ai_motor")
+            _ensure_sql_file(cur, "045_company_motor_assign_idle.sql", "eliot.company_motor_assign_idle_v1()")
             _ensure_migrator_bypass_rls(cur)
             return 0
         # 025 crea eliot_execution_worker; hace falta CREATEROLE solo durante el apply.

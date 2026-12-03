@@ -29,7 +29,7 @@ PREFIX = (
 )
 
 
-def documentary_enabled(organization_id: str) -> bool:
+def documentary_enabled(organization_id: str, *, subject: str | None = None) -> bool:
     """Informes documentales siguen el Motor IA por empresa.
 
     Opt-out: ELIOT_DOCUMENT_ANALYSIS_ENABLED=false.
@@ -37,7 +37,7 @@ def documentary_enabled(organization_id: str) -> bool:
     """
     if os.getenv("ELIOT_DOCUMENT_ANALYSIS_ENABLED") == "false":
         return False
-    return is_enabled_for(organization_id)
+    return is_enabled_for(organization_id, subject=subject)
 
 
 def generate_document_report(
@@ -47,7 +47,7 @@ def generate_document_report(
     *, verified_subject: str | None = None, request_key=None, budget_store=None, approved_objective=None, approved_plan_id=None,
 ) -> tuple[str | None, str | None]:
     """(bounded report, safe error). Never return provider data on failure."""
-    if not documentary_enabled(organization_id):
+    if not documentary_enabled(organization_id, subject=verified_subject):
         return None, "provider_error"
     if approved_objective is not None or approved_plan_id is not None:
         try:UUID(approved_plan_id)

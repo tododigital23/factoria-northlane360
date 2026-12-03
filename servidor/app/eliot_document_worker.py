@@ -24,17 +24,18 @@ log = logging.getLogger("eliot.document_worker")
 
 
 def _motor_enabled_organizations():
-    """Orgs with Motor IA on (044). Best-effort; empty if schema/DB unavailable."""
+    """Orgs with Motor IA on (044/045). Never SELECT the RLS table as worker."""
     try:
         with psycopg.connect(**db_params()) as conn:
             with conn.cursor() as cur:
-                cur.execute("SELECT to_regclass(%s)", ("eliot.organization_ai_motor",))
-                row = cur.fetchone()
-                if not row or not row[0]:
-                    return ()
                 cur.execute(
-                    "SELECT organization_id FROM eliot.organization_ai_motor WHERE enabled IS TRUE"
+                    "SELECT to_regprocedure(%s)",
+                    ("eliot.list_motor_enabled_organizations()",),
                 )
+                found = cur.fetchone()
+                if not found or not found[0]:
+                    return ()
+                cur.execute("SELECT organization_id FROM eliot.list_motor_enabled_organizations()")
                 return tuple(r[0] for r in cur.fetchall() if r and isinstance(r[0], UUID))
     except Exception:
         return ()
