@@ -100,7 +100,7 @@ export function AnalysisApprovalControl({
       ?"Autorizado, pero el borrador falló. Mira el motivo en Progreso del encargo."
       :"Autorizado; ejecución registrada. Actualiza el progreso del encargo.");
    }else if(runResp.status===503){
-    setLastSuccess("Autorización creada. El motor IA está apagado para esta empresa (Railway: ejecutor + OpenAI + allowlist).");
+    setLastSuccess("Autorización creada. El borrador no arrancó: revisa Motor IA en Gestionar empresa (esta empresa) y OpenAI en Railway, luego «Reintentar borrador» arriba.");
    }else{
     setLastSuccess("Autorización creada. No se pudo generar ahora (HTTP "+runResp.status+"); usa «Generar borrador ahora» arriba.");
    }

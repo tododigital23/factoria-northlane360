@@ -23,41 +23,62 @@ MAX_REPORT_CHARS = 4500
 MAX_DB_CHARS = 8000
 
 
+def _query_motor_enabled(cur, organization_id: str) -> bool | None:
+    """None = función/tabla no disponible; True/False = estado leído."""
+    cur.execute("SELECT to_regprocedure(%s)", ("eliot.organization_ai_motor_enabled(uuid)",))
+    found = cur.fetchone()
+    if not found or not found[0]:
+        return None
+    cur.execute("SELECT eliot.organization_ai_motor_enabled(%s)", (organization_id,))
+    row = cur.fetchone()
+    return bool(row and row[0] is True)
+
+
 def _db_motor_enabled(organization_id: str) -> bool:
-    """Flag por empresa (044). Usa la función SECURITY DEFINER: la tabla tiene RLS
-    solo para migrator; un SELECT directo vía DATABASE_URL devolvía siempre apagado
-    aunque el interruptor en Gestionar empresa estuviera ON.
+    """Flag por empresa (044). Misma vía que Gestionar empresa (identity + SET ROLE).
+
+    Antes se consultaba primero DATABASE_URL «admin» sin rol identity: sin EXECUTE
+    sobre la función SECURITY DEFINER devolvía siempre apagado aunque el interruptor
+    estuviera ON (p. ej. Netplayer vs Digital Services LLC).
     """
+    # 1) Identity (Railway hace SET ROLE eliot_identity) — misma conexión que el toggle.
     try:
-        from app.eliot_store_feed import _admin_connect
-        conn = _admin_connect()
-        if conn is not None:
-            try:
-                found = conn.execute(
-                    "SELECT to_regprocedure(%s)",
-                    ("eliot.organization_ai_motor_enabled(uuid)",),
-                ).fetchone()
-                if not found or not found[0]:
-                    return False
-                row = conn.execute(
-                    "SELECT eliot.organization_ai_motor_enabled(%s::uuid)",
-                    (organization_id,),
-                ).fetchone()
-                return bool(row and row[0] is True)
-            finally:
-                conn.close()
         from app import eliot_db
         params = eliot_db.identity_params()
         with eliot_db.connect(**params) as c:
             with c.cursor() as cur:
-                cur.execute("SELECT to_regprocedure(%s)", ("eliot.organization_ai_motor_enabled(uuid)",))
-                found = cur.fetchone()
-                if not found or not found[0]:
-                    return False
-                cur.execute("SELECT eliot.organization_ai_motor_enabled(%s)", (organization_id,))
-                row = cur.fetchone()
-                return bool(row and row[0] is True)
-    except Exception:
+                got = _query_motor_enabled(cur, organization_id)
+                if got is not None:
+                    return got
+    except Exception as exc:
+        print("ai_motor: identity read FALLÓ:", type(exc).__name__, flush=True)
+
+    # 2) Admin DATABASE_URL, forzando rol identity si se puede.
+    try:
+        from app.eliot_store_feed import _admin_connect
+        conn = _admin_connect()
+        if conn is None:
+            return False
+        try:
+            try:
+                conn.execute("SET ROLE eliot_identity")
+            except Exception:
+                pass
+            found = conn.execute(
+                "SELECT to_regprocedure(%s)",
+                ("eliot.organization_ai_motor_enabled(uuid)",),
+            ).fetchone()
+            if not found or not found[0]:
+                return False
+            row = conn.execute(
+                "SELECT eliot.organization_ai_motor_enabled(%s::uuid)",
+                (organization_id,),
+            ).fetchone()
+            return bool(row and row[0] is True)
+        finally:
+            conn.close()
+    except Exception as exc:
+        print("ai_motor: admin read FALLÓ:", type(exc).__name__, flush=True)
         return False
 
 

@@ -42,21 +42,44 @@ def test_executor_enabled_via_db_flag_without_allowlist():
 def test_db_motor_uses_security_definer_not_rls_table_select():
     """Regression: SELECT directo a organization_ai_motor falla con RLS; hay que usar la función."""
     conn = MagicMock()
-    results = iter([
-        ("eliot.organization_ai_motor_enabled(uuid)",),
-        (True,),
-    ])
     def execute(sql, params=None):
         cur = MagicMock()
-        cur.fetchone.return_value = next(results)
+        if "to_regprocedure" in sql:
+            cur.fetchone.return_value = ("eliot.organization_ai_motor_enabled(uuid)",)
+        elif "organization_ai_motor_enabled" in sql:
+            cur.fetchone.return_value = (True,)
+        else:
+            cur.fetchone.return_value = None
         return cur
     conn.execute.side_effect = execute
-    with patch("app.eliot_store_feed._admin_connect", return_value=conn):
+    with patch("app.eliot_db.identity_params", side_effect=RuntimeError("skip-identity")), \
+         patch("app.eliot_store_feed._admin_connect", return_value=conn):
         assert engine._db_motor_enabled(str(ORG)) is True
     sqls = [c.args[0] for c in conn.execute.call_args_list]
     assert any("organization_ai_motor_enabled" in s for s in sqls)
     assert not any("FROM eliot.organization_ai_motor WHERE" in s for s in sqls)
     conn.close.assert_called_once()
+
+
+def test_db_motor_prefers_identity_connection_like_ui_toggle():
+    cur = MagicMock()
+    cur.fetchone.side_effect = [
+        ("eliot.organization_ai_motor_enabled(uuid)",),
+        (True,),
+    ]
+    @contextmanager
+    def fake_connect(**_kwargs):
+        conn = MagicMock()
+        @contextmanager
+        def cursor():
+            yield cur
+        conn.cursor = cursor
+        yield conn
+    with patch("app.eliot_db.identity_params", return_value={"host": "x", "engine": "postgresql"}), \
+         patch("app.eliot_db.connect", fake_connect), \
+         patch("app.eliot_store_feed._admin_connect") as admin:
+        assert engine._db_motor_enabled(str(ORG)) is True
+    admin.assert_not_called()
 
 
 def test_executor_db_off_and_empty_allowlist_blocks():
