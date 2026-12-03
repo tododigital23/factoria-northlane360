@@ -51,12 +51,17 @@ def _table_alive(db_url: str, table: str) -> bool:
 
 
 def is_custom_shop(names: set[str]) -> bool:
-    """Tienda PHP a medida (orders + chat/products), no WordPress/Presta."""
+    """Tienda PHP a medida (orders + clientes/chat/products), no WordPress/Presta."""
     if any(n.endswith("_posts") or n.endswith("_wc_orders") for n in names):
         return False
     if any(n.startswith("ps_") and n.endswith("orders") for n in names):
         return False
-    return "orders" in names and ("chat_conversations" in names or "products" in names)
+    # Netplayer y similares: orders + end_clients (sin WHMCS tbl*).
+    return "orders" in names and (
+        "chat_conversations" in names
+        or "products" in names
+        or "end_clients" in names
+    )
 
 
 def table_columns(db_url: str, table: str) -> set[str]:
@@ -488,8 +493,18 @@ def resolve_mysql_shape(db_url: str, preferred: str, ref_prefix: str, hint_prefi
     WHMCS: camino corto (sin puntuación Woo) para no colgar Operación tienda.
     """
     # Camino corto WHMCS: label/env o tablas tbl* → no probar Woo/Presta (evita timeouts en cadena).
+    # Si el label decía WHMCS pero la base es custom (orders/end_clients), caer a custom.
     if preferred == "whmcs":
         shape = _whmcs_probe(db_url)
+        if shape.get("tables_missing"):
+            try:
+                from app.eliot_company_db import list_mysql_tables
+                names = {n.lower() for n in list_mysql_tables(db_url)}
+            except Exception:
+                names = set()
+            if is_custom_shop(names):
+                print("store_feed: preferred whmcs sin tbl*; fallback custom", flush=True)
+                return {"profile": "custom", "table_prefix": "wp_", "hpos": False}
         print("store_feed: perfil whmcs preferred tables_missing", bool(shape.get("tables_missing")), flush=True)
         return shape
 
@@ -500,7 +515,10 @@ def resolve_mysql_shape(db_url: str, preferred: str, ref_prefix: str, hint_prefi
         return shape
 
     tip = probed.get("table_prefix") or hint_prefix or "wp_"
-    # Si el listado ya dice custom/presta/woo claro, confiar y comprobar como mucho 2 consultas.
+    # Custom / presta / woo claros: confiar (custom no debe caer a Woo wp_*).
+    if preferred == "custom":
+        print("store_feed: perfil custom preferred", flush=True)
+        return {"profile": "custom", "table_prefix": tip, "hpos": False}
     if probed.get("profile") in ("custom", "prestashop", "woocommerce"):
         sc = score_shape(db_url, probed, ref_prefix, max_watchers=2)
         if sc > 0 or probed.get("profile") == "custom":
@@ -780,8 +798,11 @@ def profile_for(organization_id: str, label: str = "") -> str:
         return "woocommerce"
     if "presta" in text:
         return "prestashop"
-    if any(k in text for k in ("whmcs", "billing", "hostinger", "netplayer", "digitalhosting")):
+    # «netplayer» NO es WHMCS: su MySQL usa orders/end_clients (perfil custom).
+    if any(k in text for k in ("whmcs", "billing", "hostinger", "digitalhosting")):
         return "whmcs"
+    if "netplayer" in text:
+        return "custom"
     default = (os.getenv("ELIOT_STORE_PROFILE") or "generic").strip().lower()
     return default if default in PROFILES else "generic"
 

@@ -107,6 +107,14 @@ def test_detecta_tienda_custom_sin_wordpress():
     assert store.is_custom_shop(names) is True
     assert store.is_custom_shop({"wp_posts", "orders"}) is False
     assert store._shape_from_names(names)["profile"] == "custom"
+    # Netplayer: orders + end_clients sin chat/products.
+    assert store.is_custom_shop({"orders", "end_clients", "users"}) is True
+    assert store._shape_from_names({"orders", "end_clients"})["profile"] == "custom"
+
+
+def test_profile_for_netplayer_es_custom_no_whmcs():
+    assert store.profile_for(str(uuid4()), "Netplayer producción") == "custom"
+    assert store.profile_for(str(uuid4()), "WHMCS billing") == "whmcs"
 
 
 def test_watchers_custom_usa_chat_y_activity(monkeypatch):
