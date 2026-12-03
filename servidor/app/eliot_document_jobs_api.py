@@ -10,9 +10,18 @@ router = APIRouter(prefix="/v1/me/organizations", tags=["durable-documents"])
 
 
 def enabled_for(org):
-    return (os.getenv("ELIOT_DURABLE_DOCUMENT_ENABLED") == "true"
-            and str(org) in {s.strip() for s in os.getenv(
-                "ELIOT_DURABLE_DOCUMENT_ALLOWED_ORGANIZATIONS", "").split(",")})
+    """Cola durable: allowlist legacy O Motor IA por empresa.
+
+    Opt-out duro: ELIOT_DURABLE_DOCUMENT_ENABLED=false.
+    """
+    if os.getenv("ELIOT_DURABLE_DOCUMENT_ENABLED") == "false":
+        return False
+    allowed = {s.strip() for s in os.getenv(
+        "ELIOT_DURABLE_DOCUMENT_ALLOWED_ORGANIZATIONS", "").split(",") if s.strip()}
+    if os.getenv("ELIOT_DURABLE_DOCUMENT_ENABLED") == "true" and str(org) in allowed:
+        return True
+    from app.eliot_analysis_executor import is_enabled_for
+    return is_enabled_for(str(org))
 
 
 class EnqueueDocumentJob(StrictRequest):

@@ -24,10 +24,20 @@ def cursor(cur):
     return context
 
 def test_opt_in_requires_both_flag_and_exact_org():
-    with patch.dict("os.environ", {}, clear=True):
+    with patch.dict("os.environ", {}, clear=True), \
+            patch("app.eliot_analysis_executor.is_enabled_for", return_value=False):
         assert not api.enabled_for(ORG)
     with patch.dict("os.environ", {"ELIOT_DURABLE_DOCUMENT_ENABLED": "true",
-                                   "ELIOT_DURABLE_DOCUMENT_ALLOWED_ORGANIZATIONS": str(TASK)}):
+                                   "ELIOT_DURABLE_DOCUMENT_ALLOWED_ORGANIZATIONS": str(TASK)}), \
+            patch("app.eliot_analysis_executor.is_enabled_for", return_value=False):
+        assert not api.enabled_for(ORG)
+
+def test_enabled_for_follows_motor_ia():
+    with patch.dict("os.environ", {}, clear=True), \
+            patch("app.eliot_analysis_executor.is_enabled_for", return_value=True):
+        assert api.enabled_for(ORG)
+    with patch.dict("os.environ", {"ELIOT_DURABLE_DOCUMENT_ENABLED": "false"}, clear=True), \
+            patch("app.eliot_analysis_executor.is_enabled_for", return_value=True):
         assert not api.enabled_for(ORG)
 
 def test_anonymous_is_denied_without_storage():

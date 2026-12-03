@@ -38,6 +38,14 @@ def test_document_execution_off_even_if_title_executor_enabled():
         assert doc.generate_document_report(ORG,"Review",SOURCE)==(None,"provider_error")
     network.assert_not_called()
 
+def test_document_analysis_follows_motor_when_flag_unset():
+    with patch.dict("os.environ",{},clear=True),\
+      patch("app.eliot_document_analysis.is_enabled_for",return_value=True):
+        assert doc.documentary_enabled(ORG) is True
+    with patch.dict("os.environ",{},clear=True),\
+      patch("app.eliot_document_analysis.is_enabled_for",return_value=False):
+        assert doc.documentary_enabled(ORG) is False
+
 def test_exact_source_sent_once_no_external_tools_and_line_numbers():
     with patch.dict("os.environ",{
       "ELIOT_DOCUMENT_ANALYSIS_ENABLED":"true","ELIOT_OPENAI_MODEL":"gpt-6-luna",

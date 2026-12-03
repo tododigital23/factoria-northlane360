@@ -30,9 +30,14 @@ PREFIX = (
 
 
 def documentary_enabled(organization_id: str) -> bool:
-    # Separate flag: previous title-only approvals must never enable this.
-    return (os.getenv("ELIOT_DOCUMENT_ANALYSIS_ENABLED") == "true"
-            and is_enabled_for(organization_id))
+    """Informes documentales siguen el Motor IA por empresa.
+
+    Opt-out: ELIOT_DOCUMENT_ANALYSIS_ENABLED=false.
+    Si el flag no está a false, basta con is_enabled_for (plataforma + motor/allowlist).
+    """
+    if os.getenv("ELIOT_DOCUMENT_ANALYSIS_ENABLED") == "false":
+        return False
+    return is_enabled_for(organization_id)
 
 
 def generate_document_report(

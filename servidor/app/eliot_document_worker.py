@@ -22,15 +22,38 @@ from app.eliot_store_ops_reader import (
 log = logging.getLogger("eliot.document_worker")
 
 
+def _motor_enabled_organizations():
+    """Orgs with Motor IA on (044). Best-effort; empty if schema/DB unavailable."""
+    try:
+        with psycopg.connect(**db_params()) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT to_regclass(%s)", ("eliot.organization_ai_motor",))
+                row = cur.fetchone()
+                if not row or not row[0]:
+                    return ()
+                cur.execute(
+                    "SELECT organization_id FROM eliot.organization_ai_motor WHERE enabled IS TRUE"
+                )
+                return tuple(r[0] for r in cur.fetchall() if r and isinstance(r[0], UUID))
+    except Exception:
+        return ()
+
+
 def allowed_organizations():
     if os.getenv("ELIOT_DOCUMENT_WORKER_ENABLED") != "true":
         return ()
+    if os.getenv("ELIOT_DURABLE_DOCUMENT_ENABLED") == "false":
+        return ()
     try:
-        values = tuple(UUID(s.strip()) for s in os.getenv(
+        legacy = tuple(UUID(s.strip()) for s in os.getenv(
             "ELIOT_DURABLE_DOCUMENT_ALLOWED_ORGANIZATIONS", "").split(",") if s.strip())
     except ValueError:
         raise RuntimeError("Invalid worker organization configuration") from None
-    return tuple(org for org in values if documentary_enabled(str(org)))
+    # Unión: allowlist legacy + empresas con Motor IA.
+    seen: dict[UUID, None] = {}
+    for org in legacy + _motor_enabled_organizations():
+        seen.setdefault(org, None)
+    return tuple(org for org in seen if documentary_enabled(str(org)))
 
 
 def db_params():

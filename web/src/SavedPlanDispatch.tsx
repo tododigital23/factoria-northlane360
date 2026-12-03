@@ -19,7 +19,8 @@ export function SavedPlanDispatch(p:Props){return <DispatchPanel key={[...Object
 function DispatchPanel({evidence:e,planId,objective,onQueued}:Props){
  const {getAccessTokenSilently}=useAuth0();const [ready,setReady]=useState(false),[busy,setBusy]=useState(false),[confirm,setConfirm]=useState(false),[attempted,setAttempted]=useState(false),[error,setError]=useState(''),[approval,setApproval]=useState<Approval|null>(null);
  const [objectiveSupported,setObjectiveSupported]=useState(false),[includeObjective,setIncludeObjective]=useState(false);
- const [storeReady,setStoreReady]=useState(false);
+ const [storeReady,setStoreReady]=useState(false),[storeNote,setStoreNote]=useState('');
+ const [leaseNote,setLeaseNote]=useState('');
  const controller=useRef<AbortController|null>(null),locked=useRef(false),key=useRef(crypto.randomUUID());
  const org=root+encodeURIComponent(e.organization_id),base=org+'/tasks/'+encodeURIComponent(e.task_id)+'/execution';
  const storePlan=isStoreEvidence(e);
@@ -57,24 +58,39 @@ function DispatchPanel({evidence:e,planId,objective,onQueued}:Props){
   return raw.filter(p=>matches(p)&&p.state==='approved'&&Date.parse(p.expires_at)>Date.now()) as Approval[];
  }
  async function operateStore(){
-  if(locked.current)return;locked.current=true;setBusy(true);setError('');setStoreReady(false);
+  if(locked.current)return;locked.current=true;setBusy(true);setError('');setStoreNote('');setStoreReady(false);
   const abort=new AbortController();controller.current=abort;
   try{
    await checkStorePlan(abort.signal);
-   if(!abort.signal.aborted)setStoreReady(true);
-  }catch(err){
-   // Even if strict plan checks fail, store ops still work outside GitHub analysis.
    if(!abort.signal.aborted){
     setStoreReady(true);
-    setError(err instanceof Error
+    setStoreNote('Plan de tienda listo. Sigue en Operación tienda (Gestionar empresa) para vigilancia en vivo, o activa el Motor IA para autorizar el informe de este paso.');
+   }
+  }catch(err){
+   if(!abort.signal.aborted){
+    setStoreReady(true);
+    setStoreNote(err instanceof Error
      ?('Aviso: '+err.message+' Las tareas de tienda siguen creadas; usa Operación tienda.')
      :'Plan de tienda listo para seguir en Operación tienda.');
    }
   }
   finally{if(!abort.signal.aborted){setBusy(false);locked.current=false;}}
  }
+ async function reserveStoreLease(){
+  if(locked.current||!storePlan||!ready)return;locked.current=true;setBusy(true);setLeaseNote('');setError('');
+  const abort=new AbortController();controller.current=abort;
+  try{
+   const raw=await request(base+'/lease',abort.signal,{worker_id:e.worker_id,request_key:crypto.randomUUID()});
+   if(!raw||raw.organization_id!==e.organization_id||raw.task_id!==e.task_id||!raw.lease||raw.lease.worker_id!==e.worker_id)
+    throw Error('Reserva no confirmada');
+   if(!abort.signal.aborted)setLeaseNote('Reserva del trabajador activa. Consulta la ejecución en segundo plano para encolar el informe.');
+  }catch(err){
+   if(!abort.signal.aborted)setError(err instanceof Error?err.message:'No se pudo reservar el trabajador para el informe de tienda.');
+  }
+  finally{if(!abort.signal.aborted){setBusy(false);locked.current=false;}}
+ }
  async function operate(authorize=false){
-  if(locked.current||(authorize&&(!ready||!confirm||attempted)))return;locked.current=true;setBusy(true);setError('');setReady(false);setApproval(null);setConfirm(false);const abort=new AbortController();controller.current=abort;
+  if(locked.current||(authorize&&(!ready||!confirm||attempted)))return;locked.current=true;setBusy(true);setError('');setStoreNote('');setReady(false);setApproval(null);setConfirm(false);const abort=new AbortController();controller.current=abort;
   if(authorize)setAttempted(true);
   try{
    if(storePlan)await checkStorePlan(abort.signal);else await checkPlan(abort.signal);
@@ -84,9 +100,10 @@ function DispatchPanel({evidence:e,planId,objective,onQueued}:Props){
     ||cap.source_scope==='one_company_db_ops_document';
    if(cap.organization_id!==e.organization_id||cap.enabled!==true||cap.capability!=='document_analysis_v1'||!scopeOk||cap.requires_fresh_document_approval!==true||cap.external_tools_enabled!==false||cap.store_at_provider!==false){
     if(storePlan){
-     // Motor documental apagado: seguir por Operación tienda sin exigir GitHub.
+     // Sin motor documental: no es un fallo; el camino operativo es Operación tienda.
      setStoreReady(true);
-     throw Error('Motor documental no activo; usa Operación tienda mientras tanto.');
+     setStoreNote('Motor IA / análisis documental aún no listo para esta empresa. Usa Operación tienda para vigilancia, o activa Motor IA en Gestionar empresa y vuelve a comprobar.');
+     return;
     }
     throw Error('Análisis documental no disponible');
    }
@@ -100,7 +117,7 @@ function DispatchPanel({evidence:e,planId,objective,onQueued}:Props){
    }
    const approvals=await readApprovals(abort.signal);if(savedId&&!approvals.some(a=>a.id===savedId))throw Error('Permiso no recuperado');
    if(storePlan)await checkStorePlan(abort.signal);else await checkPlan(abort.signal);
-   if(abort.signal.aborted)return;setApproval(approvals.find(a=>!savedId||a.id===savedId)||null);setReady(true);
+   if(abort.signal.aborted)return;setApproval(approvals.find(a=>!savedId||a.id===savedId)||null);setReady(true);setStoreReady(true);
   }catch(err){if(!abort.signal.aborted)setError(err instanceof Error?err.message:'No se pudo confirmar el plan o su permiso. Actualiza el estado antes de actuar; no se repetirá ninguna solicitud automáticamente.');}
   finally{if(!abort.signal.aborted){setBusy(false);locked.current=false;}}
  }
@@ -108,11 +125,12 @@ function DispatchPanel({evidence:e,planId,objective,onQueued}:Props){
   <h3>{storePlan?"Informe desde la base de la empresa":"Preparar este plan para el trabajador"}</h3>
   <p>{objective} · {e.path} · SHA <code>{e.sha}</code></p>
   <p>{storePlan
-   ?"Los datos salen del conector MySQL/hosting (company-db), no de GitHub. Autoriza el área operativa y encola el informe."
+   ?"Los datos salen del conector MySQL/hosting (company-db), no de GitHub. Con Motor IA activo puedes autorizar el área y encolar el informe; si no, sigue en Operación tienda."
    :"El informe puede orientarse al objetivo guardado cuando esa capacidad esté disponible y lo autorices. El alcance sigue limitado a este archivo."}</p>
   <button type="button" disabled={busy} onClick={()=>void operate()}>{busy?'Comprobando…':'Comprobar plan y permisos actuales'}</button>
   {storePlan&&<button type="button" className="button-outline" disabled={busy} onClick={()=>void operateStore()}>{storeReady?'Volver a comprobar Operación tienda':'Solo comprobar Operación tienda'}</button>}
   {error&&<p role="alert">{error}</p>}
+  {storeNote&&<p role="status">{storeNote}</p>}
   {storeReady&&!ready&&storePlan&&<div role="status">
    <p>También puedes seguir en <strong>Operación tienda</strong> / Telegram sin informe documental.</p>
    <button type="button" onClick={()=>onQueued()}>Entendido, actualizar seguimiento</button>
@@ -120,14 +138,21 @@ function DispatchPanel({evidence:e,planId,objective,onQueued}:Props){
   {ready&&<>
    <p>Plan activo, sin envío y con alcance vigente según la última consulta. La cola volverá a comprobarlo.</p>
    {!storePlan&&<GitHubToolReadControl key={planId} evidence={e}/>}
-   {!approval&&<>
-    <p>{storePlan
-     ?"Autorizar vuelve a leer la base de la empresa y prepara un permiso de 15 minutos para UN informe. No lo envía todavía."
-     :"Autorizar comprueba el archivo en GitHub y prepara un permiso de 15 minutos para UN posible informe en OpenAI. No lo envía ni crea un trabajo."}</p>
+   {storePlan&&!approval&&<>
+    <p>Autorizar vuelve a leer la base de la empresa y prepara un permiso de 15 minutos para UN informe. No lo envía todavía.</p>
+    <label><input type="checkbox" checked={confirm} disabled={busy||attempted} onChange={v=>setConfirm(v.target.checked)}/>Autorizo preparar el permiso para este documento y SHA.</label>
+    <button type="button" disabled={busy||attempted||!confirm} onClick={()=>void operate(true)}>Autorizar documento del plan</button>
+   </>}
+   {!storePlan&&!approval&&<>
+    <p>Autorizar comprueba el archivo en GitHub y prepara un permiso de 15 minutos para UN posible informe en OpenAI. No lo envía ni crea un trabajo.</p>
     <label><input type="checkbox" checked={confirm} disabled={busy||attempted} onChange={v=>setConfirm(v.target.checked)}/>Autorizo preparar el permiso para este documento y SHA.</label>
     <button type="button" disabled={busy||attempted||!confirm} onClick={()=>void operate(true)}>Autorizar documento del plan</button>
    </>}
    {approval&&<p>Permiso recuperado hasta {new Date(approval.expires_at).toLocaleString('es-ES')}. Aún debes confirmar el envío.</p>}
+   {storePlan&&approval&&<>
+    <button type="button" className="button-outline" disabled={busy} onClick={()=>void reserveStoreLease()}>Reservar trabajador para el informe</button>
+    {leaseNote&&<p role="status">{leaseNote}</p>}
+   </>}
    {objectiveSupported?<label><input type="checkbox" checked={includeObjective} onChange={v=>setIncludeObjective(v.target.checked)}/>Incluir el objetivo guardado para orientar el informe. Se enviará a OpenAI junto con el documento al confirmar la cola.</label>:<p>Objetivo como referencia de seguimiento: el modo orientado requiere la actualización administrativa 029. El análisis estándar sigue disponible.</p>}
    <p>{includeObjective?"Modo elegido: informe orientado al objetivo aprobado.":"Modo elegido: informe documental estándar; no se enviará el objetivo del plan."}</p>
    <DurableDocumentControl includePlanObjective={includeObjective} planId={planId} evidence={e} approvalId={approval?.id} onQueued={()=>{setReady(false);setApproval(null);onQueued();}}/>

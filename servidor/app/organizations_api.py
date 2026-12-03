@@ -1608,7 +1608,7 @@ def _documentary_capability(org: UUID, authorization: str | None):
     return {"organization_id":str(org),"enabled":enabled,
             "capability":"document_analysis_v1",
             "requires_fresh_document_approval":True,
-            "source_scope":"one_github_file_exact_sha",
+            "source_scope":("one_company_db_ops_document" if has_db else "one_github_file_exact_sha"),
             "company_db_available":has_db,
             "external_tools_enabled":False,
             "store_at_provider":False,
