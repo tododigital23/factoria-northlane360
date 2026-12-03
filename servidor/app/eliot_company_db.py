@@ -37,8 +37,8 @@ def _sql_engine(url):
         raw = "sqlite+pysqlite:///" + (info["path"] if info["path"] != ":memory:" else ":memory:")
     elif info["engine"] in ("mysql", "mariadb") and raw.startswith(("mysql://", "mariadb://")):
         raw = re.sub(r"^(mysql|mariadb)://", "mysql+pymysql://", raw, count=1)
-        # Hostings compartidos: Railway suele conectar sin SSL cliente.
-        connect_args = {"connect_timeout": 8, "read_timeout": 12, "write_timeout": 12, "ssl_disabled": True}
+        # Cortos a propósito: portal-agents no debe colgar la UI (Operación tienda).
+        connect_args = {"connect_timeout": 4, "read_timeout": 5, "write_timeout": 5, "ssl_disabled": True}
     elif info["engine"] == "mssql" and not raw.startswith("mssql+"):
         raw = re.sub(r"^(mssql|sqlserver)://", "mssql+pyodbc://", raw, count=1)
         if "driver=" not in raw:
@@ -56,13 +56,16 @@ def run_select(url, sql, params=None):
     if info["engine"] == "mongodb":
         return _mongo(info, sql if isinstance(sql, dict) else {})
     from sqlalchemy import text
-    with engine.connect() as conn:
-        result = conn.execute(text(sql), params or {})
-        columns = list(result.keys())
-        rows = []
-        for raw in result.fetchmany(100):
-            rows.append({columns[i]: raw[i] for i in range(len(columns))})
-        return rows
+    try:
+        with engine.connect() as conn:
+            result = conn.execute(text(sql), params or {})
+            columns = list(result.keys())
+            rows = []
+            for raw in result.fetchmany(100):
+                rows.append({columns[i]: raw[i] for i in range(len(columns))})
+            return rows
+    finally:
+        engine.dispose()
 
 
 def list_mysql_tables(url: str) -> list[str]:
@@ -71,9 +74,12 @@ def list_mysql_tables(url: str) -> list[str]:
     if info["engine"] not in ("mysql", "mariadb"):
         return []
     from sqlalchemy import text
-    with engine.connect() as conn:
-        rows = conn.execute(text("SHOW TABLES")).fetchmany(400)
-        return [str(row[0]).lower() for row in rows if row and row[0]]
+    try:
+        with engine.connect() as conn:
+            rows = conn.execute(text("SHOW TABLES")).fetchmany(400)
+            return [str(row[0]).lower() for row in rows if row and row[0]]
+    finally:
+        engine.dispose()
 
 
 def explain_db_error(exc: BaseException) -> str:
@@ -224,10 +230,19 @@ def _actions(feed):
 
 def summary(feed):
     url = feed.get("db_url") or ""
+    if feed.get("tables_missing"):
+        return None, "tables_missing"
     watchers = _watchers(feed)
     slug = feed.get("empresa") if isinstance(feed.get("empresa"), str) else "empresa"
     agents, seen = [], set()
     try:
+        if not watchers and url:
+            # Conector sí, pero sin vigilantes (p. ej. tablas WHMCS ausentes): no fingir ok vacío.
+            try:
+                list_mysql_tables(url)
+            except Exception as exc:
+                print("company_db: ping MySQL FALLÓ", type(exc).__name__, str(exc)[:180], flush=True)
+                return None, "portal_unreachable"
         for watcher in watchers:
             if watcher["id"] in seen:
                 continue

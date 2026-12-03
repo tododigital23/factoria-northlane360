@@ -439,8 +439,8 @@ def probe_store_shape(db_url: str, hint_prefix: str | None = None) -> dict:
     return {"profile": "generic", "table_prefix": "wp_", "hpos": False}
 
 
-def score_shape(db_url: str, shape: dict, ref_prefix: str) -> int:
-    """Cuántas consultas del perfil responden (sin importar que haya filas)."""
+def score_shape(db_url: str, shape: dict, ref_prefix: str, *, max_watchers: int = 2) -> int:
+    """Cuántas consultas del perfil responden (sin importar que haya filas). Acotado para no colgar."""
     from app.eliot_company_db import run_select
     watchers = _watchers(
         shape["profile"], ref_prefix,
@@ -449,7 +449,7 @@ def score_shape(db_url: str, shape: dict, ref_prefix: str) -> int:
         db_url=db_url,
     )
     ok = 0
-    for w in watchers:
+    for w in watchers[:max_watchers]:
         try:
             run_select(db_url, _mysql_intervals(w["sql"]))
             ok += 1
@@ -458,14 +458,58 @@ def score_shape(db_url: str, shape: dict, ref_prefix: str) -> int:
     return ok
 
 
+def _whmcs_probe(db_url: str) -> dict:
+    """Comprueba tblorders con SELECT mínimo. tables_missing si no hay tablas WHMCS."""
+    from app.eliot_company_db import list_mysql_tables, run_select
+    names: set[str] = set()
+    try:
+        names = set(list_mysql_tables(db_url))
+    except Exception as exc:
+        print("store_feed: WHMCS SHOW TABLES FALLÓ", type(exc).__name__, flush=True)
+        return {"profile": "whmcs", "table_prefix": "", "hpos": False, "tables_missing": True}
+    if not is_whmcs(names) and "tblorders" not in {n.lower() for n in names}:
+        sample = sorted(n for n in names if any(x in n for x in ("order", "invoice", "ticket", "client", "tbl")))[:20]
+        print("store_feed: WHMCS sin tblorders; muestra", sample, flush=True)
+        return {"profile": "whmcs", "table_prefix": "", "hpos": False, "tables_missing": True,
+                "tables_sample": sample}
+    try:
+        run_select(db_url, "SELECT id AS id FROM tblorders LIMIT 1")
+    except Exception as exc:
+        print("store_feed: WHMCS SELECT tblorders FALLÓ", type(exc).__name__, str(exc)[:160], flush=True)
+        return {"profile": "whmcs", "table_prefix": "", "hpos": False, "tables_missing": True}
+    return {"profile": "whmcs", "table_prefix": "", "hpos": False}
+
+
 def resolve_mysql_shape(db_url: str, preferred: str, ref_prefix: str, hint_prefix: str | None = None) -> dict:
     """Elige el perfil/prefijo con más consultas que funcionan.
 
     Nunca elige «generic» en MySQL de tienda: una tabla orders suelta puede
     ganar con 1 consulta y dejar vigilantes Woo en rojo.
+    WHMCS: camino corto (sin puntuación Woo) para no colgar Operación tienda.
     """
+    # Camino corto WHMCS: label/env o tablas tbl* → no probar Woo/Presta (evita timeouts en cadena).
+    if preferred == "whmcs":
+        shape = _whmcs_probe(db_url)
+        print("store_feed: perfil whmcs preferred tables_missing", bool(shape.get("tables_missing")), flush=True)
+        return shape
+
     probed = probe_store_shape(db_url, hint_prefix=hint_prefix)
+    if probed.get("profile") == "whmcs":
+        shape = _whmcs_probe(db_url)
+        print("store_feed: perfil whmcs probed tables_missing", bool(shape.get("tables_missing")), flush=True)
+        return shape
+
     tip = probed.get("table_prefix") or hint_prefix or "wp_"
+    # Si el listado ya dice custom/presta/woo claro, confiar y comprobar como mucho 2 consultas.
+    if probed.get("profile") in ("custom", "prestashop", "woocommerce"):
+        sc = score_shape(db_url, probed, ref_prefix, max_watchers=2)
+        if sc > 0 or probed.get("profile") == "custom":
+            print(
+                "store_feed: perfil", probed["profile"], "prefijo", probed.get("table_prefix"),
+                "hpos", bool(probed.get("hpos")), "score", sc, "fast", flush=True,
+            )
+            return probed
+
     raw = [
         probed,
         {"profile": "custom", "table_prefix": "wp_", "hpos": False},
@@ -474,14 +518,13 @@ def resolve_mysql_shape(db_url: str, preferred: str, ref_prefix: str, hint_prefi
         {"profile": "woocommerce", "table_prefix": "wp_", "hpos": True},
         {"profile": "woocommerce", "table_prefix": "wp_", "hpos": False},
         {"profile": "prestashop", "table_prefix": "ps_", "hpos": False},
-        {"profile": "whmcs", "table_prefix": "", "hpos": False},
     ]
     if hint_prefix and TABLE_PREFIX.fullmatch(hint_prefix):
         raw.insert(0, {"profile": "woocommerce", "table_prefix": hint_prefix, "hpos": False})
         raw.insert(0, {"profile": "woocommerce", "table_prefix": hint_prefix, "hpos": True})
-    if preferred in ("woocommerce", "prestashop", "custom", "whmcs"):
+    if preferred in ("woocommerce", "prestashop", "custom"):
         raw.insert(0, {"profile": preferred,
-                       "table_prefix": "" if preferred == "whmcs" else tip,
+                       "table_prefix": tip,
                        "hpos": bool(probed.get("hpos")) if preferred == "woocommerce" else False})
     seen, candidates = set(), []
     for shape in raw:
@@ -496,11 +539,12 @@ def resolve_mysql_shape(db_url: str, preferred: str, ref_prefix: str, hint_prefi
         return {"profile": "custom" if probed.get("profile") == "custom" else "woocommerce",
                 "table_prefix": tip, "hpos": False}
     ranked = []
-    for s in candidates:
-        sc = score_shape(db_url, s, ref_prefix)
-        # Si el listado de tablas dice tienda a medida, preferir custom al empatar.
+    for s in candidates[:6]:
+        sc = score_shape(db_url, s, ref_prefix, max_watchers=2)
         bonus = 1 if s["profile"] == "custom" and probed.get("profile") == "custom" else 0
         ranked.append((sc, bonus, s))
+        if sc >= 2:
+            break
     ranked.sort(key=lambda x: (x[0], x[1]), reverse=True)
     best_score, _, best = ranked[0]
     print(
@@ -736,7 +780,7 @@ def profile_for(organization_id: str, label: str = "") -> str:
         return "woocommerce"
     if "presta" in text:
         return "prestashop"
-    if any(k in text for k in ("whmcs", "billing", "hostinger")):
+    if any(k in text for k in ("whmcs", "billing", "hostinger", "netplayer", "digitalhosting")):
         return "whmcs"
     default = (os.getenv("ELIOT_STORE_PROFILE") or "generic").strip().lower()
     return default if default in PROFILES else "generic"
@@ -884,12 +928,18 @@ def feed_from_connector(organization_id: UUID):
     m = re.search(r"prefix:([A-Za-z0-9_]{1,20})", label)
     if m:
         hint_prefix = m.group(1)
+    tables_missing = False
+    tables_sample: list[str] = []
     if meta["kind"] in ("mysql", "mariadb"):
         shape = resolve_mysql_shape(db_url, profile, prefix, hint_prefix=hint_prefix)
         profile = shape["profile"]
         table_prefix = shape["table_prefix"]
         hpos = bool(shape.get("hpos"))
-    watchers = _watchers(profile, prefix, table_prefix=table_prefix, hpos=hpos, db_url=db_url)
+        tables_missing = bool(shape.get("tables_missing"))
+        sample = shape.get("tables_sample")
+        if isinstance(sample, list):
+            tables_sample = [str(x)[:80] for x in sample[:20]]
+    watchers = [] if tables_missing else _watchers(profile, prefix, table_prefix=table_prefix, hpos=hpos, db_url=db_url)
     if meta["kind"] in ("mysql", "mariadb"):
         for w in watchers:
             w["sql"] = _mysql_intervals(w["sql"])
@@ -897,7 +947,7 @@ def feed_from_connector(organization_id: UUID):
     if not SLUG.fullmatch(slug):
         slug = "tienda"
     actions = {}
-    if profile == "custom":
+    if profile == "custom" and not tables_missing:
         from app.eliot_store_improve import custom_improve_actions
         actions = custom_improve_actions(db_url)
     return {
@@ -907,11 +957,13 @@ def feed_from_connector(organization_id: UUID):
         "panel_url": None,
         "organization_id": str(organization_id),
         "watchers": watchers,
-        "queries": _queries(profile, table_prefix=table_prefix, hpos=hpos, db_url=db_url),
+        "queries": {} if tables_missing else _queries(profile, table_prefix=table_prefix, hpos=hpos, db_url=db_url),
         "actions": actions,
         "empresa": slug,
         "store_profile": profile,
         "table_prefix": table_prefix,
         "hpos": hpos,
+        "tables_missing": tables_missing,
+        "tables_sample": tables_sample,
         "from_connector": True,
     }

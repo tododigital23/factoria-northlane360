@@ -242,3 +242,37 @@ def test_nothing_is_written_to_the_database():
     import inspect
     fuente = inspect.getsource(api)
     assert 'psycopg' not in fuente and '_cursor' not in fuente and 'INSERT' not in fuente.upper()
+
+
+def test_database_tables_missing_returns_configured_not_available():
+    feed = {'kind': 'database', 'db_url': 'mysql://u:p@h/db', 'panel_url': PANEL,
+            'tables_missing': True, 'store_profile': 'whmcs', 'secret': 'x' * 32}
+    with patch.object(api, 'feed_for', return_value=feed), patch.object(api, '_owner', return_value='verified'):
+        r = client.get(path)
+    d = r.json()
+    assert r.status_code == 200 and d['configured'] is True and d['available'] is False
+    assert d['reason'] == 'tables_missing' and d['agents'] == [] and d.get('store_profile') == 'whmcs'
+
+
+def test_database_watcher_error_still_available_with_consulta_fallida():
+    payload = {
+        'ok': True, 'version': 1, 'empresa': 'netplayer', 'generado': '2026-12-03T16:00:00.000Z',
+        'agentes': [{
+            'id': 'pedidos', 'nombre': 'Vigilante de pedidos', 'capacidad': 'orders', 'estado': 'error',
+            'alertas': {'urgentes': 0, 'importantes': 0, 'informativas': 0},
+            'avisos': [{'nivel': 'info', 'clave': 'consulta_fallida', 'n': 1, 'refs': [],
+                        'titulo': 'No pude consultar la tienda',
+                        'propuesta': 'No hay conexion con MySQL desde el servidor. Abre el puerto o el firewall.'}],
+        }],
+        'consultas': ['ventas'], 'acciones': [],
+        'vigilancia': {'contando_desde': '2026-12-03T16:00:00.000Z', 'ultima_ronda_programada': None},
+    }
+    feed = {'kind': 'database', 'db_url': 'mysql://u:p@h/db', 'panel_url': PANEL, 'store_profile': 'whmcs', 'secret': 'x' * 32}
+    with patch.object(api, 'feed_for', return_value=feed), \
+         patch('app.eliot_company_db.summary', return_value=(payload, None)), \
+         patch.object(api, '_owner', return_value='verified'):
+        r = client.get(path)
+    d = r.json()
+    assert r.status_code == 200 and d['available'] is True and d['agents'][0]['state'] == 'error'
+    assert d['agents'][0]['notices'][0]['code'] == 'consulta_fallida'
+    assert 'MySQL' in d['agents'][0]['notices'][0]['proposal']

@@ -63,7 +63,7 @@ def test_probe_mysql_sin_tablas_prefiere_woocommerce():
 
 
 def test_resolve_mysql_elige_el_perfil_con_mas_consultas(monkeypatch):
-    def fake_score(_url, shape, _prefix):
+    def fake_score(_url, shape, _prefix, **_k):
         return 3 if shape["profile"] == "woocommerce" and not shape.get("hpos") else 0
     monkeypatch.setattr(store, "probe_store_shape", lambda *_a, **_k: {"profile": "generic", "table_prefix": "wp_", "hpos": False})
     monkeypatch.setattr(store, "score_shape", fake_score)
@@ -72,7 +72,7 @@ def test_resolve_mysql_elige_el_perfil_con_mas_consultas(monkeypatch):
 
 
 def test_resolve_mysql_nunca_elige_generic_aunque_marque_puntos(monkeypatch):
-    def fake_score(_url, shape, _prefix):
+    def fake_score(_url, shape, _prefix, **_k):
         return 2 if shape["profile"] == "generic" else 0
     monkeypatch.setattr(store, "probe_store_shape", lambda *_a, **_k: {"profile": "generic", "table_prefix": "wp_", "hpos": False})
     monkeypatch.setattr(store, "score_shape", fake_score)
@@ -82,9 +82,24 @@ def test_resolve_mysql_nunca_elige_generic_aunque_marque_puntos(monkeypatch):
 
 def test_resolve_mysql_prefiere_custom_si_tablas_lo_dicen(monkeypatch):
     monkeypatch.setattr(store, "probe_store_shape", lambda *_a, **_k: {"profile": "custom", "table_prefix": "wp_", "hpos": False})
-    monkeypatch.setattr(store, "score_shape", lambda _u, shape, _p: 2 if shape["profile"] == "custom" else 0)
+    monkeypatch.setattr(store, "score_shape", lambda _u, shape, _p, **_k: 2 if shape["profile"] == "custom" else 0)
     shape = store.resolve_mysql_shape("mysql://u:p@h/db", "generic", "td")
     assert shape["profile"] == "custom"
+
+
+def test_resolve_whmcs_preferred_sin_tablas_marca_missing(monkeypatch):
+    monkeypatch.setattr("app.eliot_company_db.list_mysql_tables", lambda _u: ["wp_posts", "wp_options"])
+    shape = store.resolve_mysql_shape("mysql://u:p@h/db", "whmcs", "np")
+    assert shape["profile"] == "whmcs" and shape.get("tables_missing") is True
+
+
+def test_resolve_whmcs_probed_ok(monkeypatch):
+    monkeypatch.setattr(store, "probe_store_shape", lambda *_a, **_k: {"profile": "whmcs", "table_prefix": "", "hpos": False})
+    monkeypatch.setattr("app.eliot_company_db.list_mysql_tables",
+                        lambda _u: ["tblorders", "tblclients", "tblinvoices", "tbltickets"])
+    monkeypatch.setattr("app.eliot_company_db.run_select", lambda *_a, **_k: [{"id": 1}])
+    shape = store.resolve_mysql_shape("mysql://u:p@h/db", "generic", "np")
+    assert shape == {"profile": "whmcs", "table_prefix": "", "hpos": False}
 
 
 def test_detecta_tienda_custom_sin_wordpress():

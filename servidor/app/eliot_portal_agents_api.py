@@ -220,23 +220,44 @@ def fetch(feed):
 
 
 @router.get('/organizations/{organization_id}/portal-agents')
-def portal_agents(organization_id: UUID, authorization: str | None = Header(default=None)):
+async def portal_agents(organization_id: UUID, authorization: str | None = Header(default=None)):
     _owner(organization_id, authorization, write=False)   # solo el propietario de ESTA empresa
     base = {'organization_id': str(organization_id), 'stored_in_freddy': False}
-    feed = feed_for(organization_id)
-    if feed is None:
-        return {**base, 'configured': False, 'available': False, 'reason': 'not_configured', 'panel_url': None, 'agents': []}
-    key = str(organization_id)
-    cached = _cache.get(key)
-    if cached and time.monotonic() - cached[0] < CACHE_SECONDS:
-        summary, reason = cached[1], None
-    else:
-        summary, reason = fetch(feed)
-        if summary is not None:
-            _cache[key] = (time.monotonic(), summary)
-    if summary is None:
-        return {**base, 'configured': True, 'available': False, 'reason': reason, 'panel_url': feed['panel_url'], 'agents': []}
-    return {**base, 'configured': True, 'available': True, 'reason': None, 'panel_url': feed['panel_url'], **summary}
+
+    def _load():
+        try:
+            feed = feed_for(organization_id)
+        except Exception as exc:
+            print('portal-agents: feed_for FALLÓ', type(exc).__name__, str(exc)[:180], flush=True)
+            return {**base, 'configured': True, 'available': False, 'reason': 'portal_unreachable',
+                    'panel_url': None, 'agents': [], 'queries': []}
+        if feed is None:
+            return {**base, 'configured': False, 'available': False, 'reason': 'not_configured',
+                    'panel_url': None, 'agents': [], 'queries': []}
+        if feed.get('tables_missing'):
+            return {**base, 'configured': True, 'available': False, 'reason': 'tables_missing',
+                    'panel_url': feed.get('panel_url'), 'agents': [], 'queries': [],
+                    'store_profile': feed.get('store_profile')}
+        key = str(organization_id)
+        cached = _cache.get(key)
+        if cached and time.monotonic() - cached[0] < CACHE_SECONDS:
+            summary, reason = cached[1], None
+        else:
+            try:
+                summary, reason = fetch(feed)
+            except Exception as exc:
+                print('portal-agents: fetch FALLÓ', type(exc).__name__, str(exc)[:180], flush=True)
+                summary, reason = None, 'portal_unreachable'
+            if summary is not None:
+                _cache[key] = (time.monotonic(), summary)
+        if summary is None:
+            return {**base, 'configured': True, 'available': False, 'reason': reason or 'portal_unreachable',
+                    'panel_url': feed.get('panel_url'), 'agents': [], 'queries': [],
+                    'store_profile': feed.get('store_profile')}
+        return {**base, 'configured': True, 'available': True, 'reason': None,
+                'panel_url': feed.get('panel_url'), 'store_profile': feed.get('store_profile'), **summary}
+
+    return await run_in_threadpool(_load)
 
 
 class ForgetNotice(BaseModel):
