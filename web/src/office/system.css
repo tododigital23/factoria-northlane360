@@ -106,7 +106,9 @@ button:disabled{opacity:1;background:var(--o-surface-2);color:var(--o-dim);borde
 
  /* Oficina: menos aire arriba y la sala más alta. */
  :root .office-topbar{padding-bottom:6px;gap:6px}
- :root .office-crumbs:not(:has(select)){display:none}
+ :root .office-crumbs:not(:has(select)):not(:has(.office-company-pick)){display:none}
+ :root .office-crumbs{display:flex!important;flex-wrap:wrap;gap:8px}
+ :root .office-company-pick select{max-width:min(100%,100%);width:100%}
  :root .office-top-actions{width:100%;justify-content:space-between}
  :root .office-top-actions button{white-space:nowrap;padding-inline:12px;font-size:var(--fs-2)}
  :root .office-title-row{gap:10px}

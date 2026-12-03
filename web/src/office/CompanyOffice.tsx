@@ -164,7 +164,7 @@ export function CompanyOffice({companyId,companies,onSelectCompany,onLoadCompani
  return <div className="company-office office-theme">
   <header className="office-topbar">
    <nav className="office-crumbs" aria-label="Migas de pan"><span className="office-logo" aria-hidden="true">✦</span><strong>Oficina</strong><span aria-hidden="true">›</span>
-    {companies.length>1?<label><span className="sr-only">Empresa</span><select value={companyId} onChange={e=>onSelectCompany(e.target.value)}>{companies.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>:<span>{companyName}</span>}</nav>
+    {companies.length>0?<label className="office-company-pick"><span className="sr-only">Empresa</span><select value={companyId} onChange={e=>onSelectCompany(e.target.value)} aria-label="Cambiar de empresa"><option value="" disabled={!!companyId}>Selecciona una empresa</option>{companies.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>:<span>{companyName}</span>}</nav>
    <div className="office-top-actions">
     <button type="button" className="office-ghost" aria-pressed={ambient} onClick={()=>setAmbient(!ambient)}>◇ Modo ambiente</button>
     <button type="button" className="office-primary" onClick={()=>onNavigate("Campus")}>✦ Campus del holding</button>

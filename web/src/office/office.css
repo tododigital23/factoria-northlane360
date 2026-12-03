@@ -19,9 +19,10 @@
 
 /* Cabecera */
 .office-topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 4px 12px;border-bottom:1px solid var(--o-line);margin-bottom:14px;flex-wrap:wrap}
-.office-crumbs{display:flex;align-items:center;gap:10px;font-size:var(--fs-4);color:var(--o-muted)}
+.office-crumbs{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:var(--fs-4);color:var(--o-muted)}
 .office-crumbs strong{color:var(--o-text)}
-.office-crumbs select{border:0;background:transparent;font:inherit;color:var(--o-muted);padding:2px 4px;border-radius:6px}
+.office-crumbs select,.office-company-pick select{border:1px solid var(--o-line);background:var(--o-surface);font:inherit;font-weight:650;color:var(--o-text);padding:8px 12px;border-radius:10px;min-height:40px;max-width:min(100%,320px)}
+.office-company-pick{display:inline-flex;align-items:center;min-width:0}
 .office-logo{display:inline-grid;place-items:center;width:30px;height:30px;border-radius:9px;background:var(--o-text);color:var(--o-orange);font-weight:900}
 .office-top-actions{display:flex;gap:8px;align-items:center}
 .office-top-actions .office-primary{border-radius:999px}
