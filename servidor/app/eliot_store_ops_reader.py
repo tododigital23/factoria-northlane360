@@ -49,19 +49,43 @@ def _snapshot_from_feed(feed: dict, path: str) -> str:
         summary, err = cdb.summary(feed)
     except Exception:
         summary, err = None, "summary_failed"
+    agents_error = 0
     if summary and isinstance(summary.get("agentes"), list):
         lines = []
+        detail = []
         for a in summary["agentes"][:12]:
             if not isinstance(a, dict):
                 continue
             name = str(a.get("nombre") or a.get("id") or "agente")[:80]
             state = str(a.get("estado") or "?")[:40]
+            if state == "error":
+                agents_error += 1
             n = 0
             for av in a.get("avisos") or []:
-                if isinstance(av, dict):
-                    n += int(av.get("n") or 0)
+                if not isinstance(av, dict):
+                    continue
+                n += int(av.get("n") or 0)
+                clave = str(av.get("clave") or "")[:40]
+                titulo = str(av.get("titulo") or "")[:120]
+                propuesta = str(av.get("propuesta") or "")[:200]
+                refs = av.get("refs") if isinstance(av.get("refs"), list) else []
+                ref_txt = ", ".join(str(r)[:40] for r in refs[:6])
+                bit = f"{name}"
+                if titulo:
+                    bit += f": {titulo}"
+                if clave:
+                    bit += f" [{clave}]"
+                if n:
+                    bit += f" (n={n})"
+                if ref_txt:
+                    bit += f" · refs {ref_txt}"
+                if propuesta:
+                    bit += f" · {propuesta}"
+                detail.append(bit[:400])
             lines.append(f"{name}: {state}" + (f" ({n} avisos)" if n else ""))
         chunks.append(_render_section("Vigilancia", lines))
+        if detail:
+            chunks.append(_render_section("Detalle de avisos", detail))
     elif err:
         chunks.append(_render_section("Vigilancia", [f"No disponible ({err})"]))
 
@@ -83,6 +107,39 @@ def _snapshot_from_feed(feed: dict, path: str) -> str:
             if ren:
                 lines.append(f"Renovaciones: {ren.get('cobros')} ({ren.get('importe_eur')})")
             chunks.append(_render_section("Ventas", [str(x) for x in lines]))
+
+    # Listados WHMCS (ids/estado) para que el borrador pueda proponer por pedido/factura.
+    if path in ("docs/ops/pedidos.md", "docs/ops/reporte-diario.md") and feed.get("store_profile") == "whmcs":
+        for kind, title in (("pedidos", "Pedidos WHMCS recientes"), ("facturas", "Facturas WHMCS abiertas")):
+            try:
+                rows = cdb.query(feed, kind, {})
+            except Exception:
+                rows = None
+            if not isinstance(rows, dict):
+                continue
+            filas = rows.get("filas") if isinstance(rows.get("filas"), list) else None
+            if filas:
+                lines = []
+                for row in filas[:20]:
+                    if not isinstance(row, dict):
+                        continue
+                    lines.append(", ".join(f"{k}={row[k]}" for k in row))
+                chunks.append(_render_section(title, lines or ["(sin filas)"]))
+            elif rows:
+                chunks.append(_render_section(title, [", ".join(f"{k}={rows[k]}" for k in rows)]))
+
+    if agents_error and isinstance(feed.get("db_url"), str) and feed["db_url"]:
+        try:
+            tables = cdb.list_mysql_tables(feed["db_url"])
+        except Exception:
+            tables = []
+        if tables:
+            interesting = [t for t in tables if any(x in t for x in ("order", "invoice", "ticket", "client", "wp_", "ps_"))]
+            sample = interesting[:40] or tables[:40]
+            chunks.append(_render_section(
+                "Tablas vistas en MySQL",
+                [f"{len(tables)} tablas; muestra: " + ", ".join(sample)],
+            ))
 
     if path == "docs/ops/mejora-continua.md":
         chunks.append(_render_section(

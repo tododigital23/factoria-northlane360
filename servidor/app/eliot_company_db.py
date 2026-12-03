@@ -97,11 +97,11 @@ def explain_db_error(exc: BaseException) -> str:
     if "lost connection" in msg or code == "2013":
         return "Se perdio la conexion con MySQL a media consulta."
     if "doesn't exist" in msg or code == "1146" or "no such table" in msg:
-        return "No existe la tabla de pedidos. Revisa el prefijo de WordPress."
+        return "No existe la tabla consultada (WHMCS tblorders/tblinvoices o prefijo Woo). Revisa Hosting y bases."
     if "unknown database" in msg or code == "1049":
         return "El nombre de la base de datos no existe en MySQL."
     if "unknown column" in msg or code == "1054":
-        return "La tabla existe pero las columnas no coinciden. Revisa el perfil Woo."
+        return "La tabla existe pero las columnas no coinciden con el perfil (WHMCS/Woo). Revisa Hosting y bases."
     if "ssl" in msg:
         return "MySQL rechazo la conexion SSL. Revisa el hosting de la base."
     cls = type(exc).__name__

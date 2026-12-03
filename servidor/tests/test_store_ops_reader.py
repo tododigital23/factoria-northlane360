@@ -48,6 +48,26 @@ def test_read_store_ops_uses_company_db_not_github():
     assert "base de datos" in doc["content"].lower() or "hosting" in doc["content"].lower()
 
 
+def test_snapshot_incluye_detalle_consulta_fallida_y_tablas():
+    feed = {**_feed(), "store_profile": "whmcs", "db_url": "mysql://u:p@h/db"}
+    summary = {"agentes": [{
+        "nombre": "Vigilante de pedidos", "estado": "error",
+        "avisos": [{"nivel": "info", "clave": "consulta_fallida", "n": 1, "refs": [],
+                    "titulo": "No pude consultar la tienda",
+                    "propuesta": "No existe la tabla consultada"}],
+    }]}
+    with patch("app.eliot_store_ops_reader.company_db_source", return_value=_source()), \
+         patch("app.eliot_store_feed.feed_from_connector", return_value=feed), \
+         patch("app.eliot_company_db.summary", return_value=(summary, None)), \
+         patch("app.eliot_company_db.query", return_value=None), \
+         patch("app.eliot_company_db.list_mysql_tables", return_value=["tblorders", "tblinvoices", "tbltickets"]):
+        doc = read_store_ops_document(ORG, REPO, PATH)
+    assert "consulta_fallida" in doc["content"]
+    assert "No existe la tabla" in doc["content"]
+    assert "tblorders" in doc["content"]
+    assert "Detalle de avisos" in doc["content"]
+
+
 def test_verify_store_document_accepts_planning_fingerprint():
     sha = document_sha(ORG, PATH)
     doc = {

@@ -611,14 +611,14 @@ def _watchers(profile: str, prefix: str, *, table_prefix: str = "wp_", hpos: boo
             },
         ]
     if profile == "whmcs":
-        # Tablas estándar WHMCS (sin prefijo): pedidos, facturas, tickets.
+        # Tablas estándar WHMCS (sin prefijo). `date`/`status` van entre backticks (reservadas en MySQL).
         return [
             {
                 "id": "pedidos", "nombre": "Vigilante de pedidos", "capacidad": "orders",
                 "sql": ("SELECT o.id AS id FROM tblorders o "
-                        "WHERE o.status IN ('Pending','Active') "
-                        "AND o.date < (NOW() - INTERVAL 2 HOUR) "
-                        "ORDER BY o.date ASC LIMIT 20"),
+                        "WHERE o.`status` IN ('Pending','Active') "
+                        "AND o.`date` < (NOW() - INTERVAL 2 HOUR) "
+                        "ORDER BY o.`date` ASC LIMIT 20"),
                 "nivel": "urgente", "clave": "pedidos_atascados", "ref_prefix": f"{p}-ORD-", "id_field": "id",
                 "titulo": "Hay pedidos WHMCS pendientes de hace más de 2 horas",
                 "propuesta": "Revisalos en WHMCS (Pedidos) y completa o cancela lo pendiente.",
@@ -626,7 +626,7 @@ def _watchers(profile: str, prefix: str, *, table_prefix: str = "wp_", hpos: boo
             {
                 "id": "pagos", "nombre": "Vigilante de cobros", "capacidad": "orders",
                 "sql": ("SELECT i.id AS id FROM tblinvoices i "
-                        "WHERE i.status='Unpaid' AND i.duedate < CURDATE() "
+                        "WHERE i.`status`='Unpaid' AND i.duedate < CURDATE() "
                         "ORDER BY i.duedate ASC LIMIT 20"),
                 "nivel": "importante", "clave": "pagos_fallidos", "ref_prefix": f"{p}-INV-", "id_field": "id",
                 "titulo": "Hay facturas WHMCS vencidas sin pagar",
@@ -635,7 +635,7 @@ def _watchers(profile: str, prefix: str, *, table_prefix: str = "wp_", hpos: boo
             {
                 "id": "chats", "nombre": "Vigilante de atencion", "capacidad": "email",
                 "sql": ("SELECT t.id AS id FROM tbltickets t "
-                        "WHERE t.status IN ('Open','Customer-Reply','Answered') "
+                        "WHERE t.`status` IN ('Open','Customer-Reply','Answered') "
                         "ORDER BY t.lastreply DESC LIMIT 20"),
                 "nivel": "info", "clave": "chats_pendientes", "ref_prefix": f"{p}-TKT-", "id_field": "id",
                 "titulo": "Hay tickets de soporte WHMCS abiertos",
@@ -706,7 +706,13 @@ def _queries(profile: str, *, table_prefix: str = "wp_", hpos: bool = False, db_
     if profile == "whmcs":
         return {
             "ventas": ("SELECT COUNT(*) AS cobros, COALESCE(SUM(total),0) AS importe_eur "
-                       "FROM tblinvoices WHERE status='Paid' AND DATE(datepaid)=CURDATE()")
+                       "FROM tblinvoices WHERE `status`='Paid' AND DATE(datepaid)=CURDATE()"),
+            "pedidos": ("SELECT o.id AS id, o.`status` AS status, o.`date` AS fecha, o.amount AS importe "
+                        "FROM tblorders o WHERE o.`status` IN ('Pending','Active','Fraud') "
+                        "ORDER BY o.`date` DESC LIMIT 20"),
+            "facturas": ("SELECT i.id AS id, i.`status` AS status, i.duedate AS vencimiento, i.total AS importe "
+                         "FROM tblinvoices i WHERE i.`status` IN ('Unpaid','Overdue') "
+                         "ORDER BY i.duedate ASC LIMIT 20"),
         }
     return {
         "ventas": ("SELECT COUNT(*) AS cobros, COALESCE(SUM(total),0) AS importe_eur "
