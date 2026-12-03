@@ -103,6 +103,8 @@ if os.environ.get("ELIOT_ENABLE_ORGANIZATIONS_API") == "true":
     app.include_router(organizations_router)
     from app import eliot_notifier
     eliot_notifier.start()  # avisos al propietario por Telegram; no hace nada si no está configurado
+    from app import eliot_document_worker
+    eliot_document_worker.start()  # cola documental en el API (jobs «En cola» → informe)
     from app.eliot_tool_control_api import router as tool_control_router
     app.include_router(tool_control_router)
     from app.eliot_document_jobs_api import router as document_jobs_router

@@ -89,6 +89,12 @@ def enqueue(organization_id: UUID, task_id: UUID, body: EnqueueDocumentJob,
         row = cur.fetchone()
         if not row or not isinstance(row[0], UUID):
             raise HTTPException(503, "Document queue insertion unconfirmed")
+    # Sin servicio worker aparte: dispara un intento en el mismo proceso API.
+    try:
+        from app.eliot_document_worker import kick
+        kick(organization_id)
+    except Exception:
+        pass
     return {"job_id": str(row[0]), "provider_called": False,
             "task_completed": False, "consult_state": True}
 
@@ -100,10 +106,18 @@ def jobs(organization_id: UUID, task_id: UUID,
     with _cursor(subject) as cur:
         cur.execute("SELECT * FROM eliot.my_document_jobs(%s,%s)", (organization_id, task_id))
         rows = cur.fetchall()
-    return [{"job_id": str(r[0]), "run_id": str(r[1]), "lease_id": str(r[2]),
+    out = [{"job_id": str(r[0]), "run_id": str(r[1]), "lease_id": str(r[2]),
              "state": r[3], "created_at": r[4].isoformat(), "valid_until": r[5].isoformat(),
              "cancel_requested": r[6], "attention_required": r[7], "error_code": r[8]}
             for r in rows]
+    # Jobs ya encolados (p. ej. antes del poller): al consultar, intenta avanzar uno.
+    if any(j.get("state") == "queued" for j in out):
+        try:
+            from app.eliot_document_worker import kick
+            kick(organization_id)
+        except Exception:
+            pass
+    return out
 
 
 @router.post("/{organization_id}/execution/document-jobs/{job_id}/cancel")

@@ -26,10 +26,29 @@ def store():
 
 def test_disabled_worker_has_no_db_or_network():
     with patch.dict("os.environ", {}, clear=True), patch.object(worker, "Store") as db, \
-            patch.object(worker, "read_document") as read:
+            patch.object(worker, "read_document") as read, \
+            patch.object(worker, "allowed_organizations", return_value=()), \
+            patch.object(worker, "documentary_enabled", return_value=False):
         assert worker.process_one(ORG) == "disabled"
     db.assert_not_called()
     read.assert_not_called()
+
+
+def test_kick_starts_background_thread_when_motor_ready():
+    with patch.object(worker, "org_may_process", return_value=True), \
+            patch.object(worker.threading, "Thread") as thread:
+        worker.kick(ORG)
+    thread.assert_called_once()
+    assert thread.call_args.kwargs.get("daemon") is True
+    assert callable(thread.call_args.kwargs.get("target") or (thread.call_args.args[0] if thread.call_args.args else None))
+    thread.return_value.start.assert_called_once()
+
+
+def test_kick_noop_when_org_not_processable():
+    with patch.object(worker, "org_may_process", return_value=False), \
+            patch.object(worker.threading, "Thread") as thread:
+        worker.kick(ORG)
+    thread.assert_not_called()
 
 
 def test_worker_refuses_shared_identity_and_administrative_logins():

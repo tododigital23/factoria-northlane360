@@ -7,6 +7,7 @@ A crash leaves a persisted claim for human review, never a fresh provider call.
 import argparse
 import logging
 import os
+import threading
 import time
 from uuid import UUID
 
@@ -39,10 +40,28 @@ def _motor_enabled_organizations():
         return ()
 
 
-def allowed_organizations():
-    if os.getenv("ELIOT_DOCUMENT_WORKER_ENABLED") != "true":
-        return ()
+def worker_runtime_enabled() -> bool:
+    """Proceso/poller de cola documental.
+
+    Opt-out: ELIOT_DOCUMENT_WORKER_ENABLED=false.
+    Si el flag no está, arranca cuando la plataforma OpenAI del motor está lista
+    (mismo criterio que el API en Railway sin servicio worker aparte).
+    """
+    if os.getenv("ELIOT_DOCUMENT_WORKER_ENABLED") == "false":
+        return False
     if os.getenv("ELIOT_DURABLE_DOCUMENT_ENABLED") == "false":
+        return False
+    if os.getenv("ELIOT_DOCUMENT_WORKER_ENABLED") == "true":
+        return True
+    return (
+        os.getenv("ELIOT_ANALYSIS_EXECUTOR_ENABLED") == "true"
+        and os.getenv("ELIOT_OPENAI_ENABLED") == "true"
+        and bool(os.getenv("OPENAI_API_KEY"))
+    )
+
+
+def allowed_organizations():
+    if not worker_runtime_enabled():
         return ()
     try:
         legacy = tuple(UUID(s.strip()) for s in os.getenv(
@@ -53,7 +72,56 @@ def allowed_organizations():
     seen: dict[UUID, None] = {}
     for org in legacy + _motor_enabled_organizations():
         seen.setdefault(org, None)
+    # Si no hay tabla/allowlist aún, process_one puede recibir un org concreto vía kick.
     return tuple(org for org in seen if documentary_enabled(str(org)))
+
+
+def org_may_process(org: UUID) -> bool:
+    """Cola durable: allowlist/poller O (runtime + Motor IA) para kick tras encolar."""
+    try:
+        if org in allowed_organizations():
+            return True
+    except Exception:
+        pass
+    return worker_runtime_enabled() and documentary_enabled(str(org))
+
+
+def kick(org: UUID) -> None:
+    """Procesa como mucho un job de la org en segundo plano (tras encolar)."""
+    if not org_may_process(org):
+        return
+
+    def _run():
+        try:
+            process_one(org)
+        except Exception:
+            log.error("document_worker_kick_unconfirmed org=%s", org)
+
+    threading.Thread(target=_run, name=f"eliot-doc-kick-{org}", daemon=True).start()
+
+
+_poller_started = False
+
+
+def start() -> None:
+    """Hilo de cola dentro del API (Railway no necesita servicio worker aparte)."""
+    global _poller_started
+    if _poller_started or not worker_runtime_enabled():
+        return
+    _poller_started = True
+
+    def _loop():
+        log.info("document_worker_poller_started")
+        while True:
+            orgs = allowed_organizations()
+            for org in orgs:
+                try:
+                    process_one(org)
+                except Exception:
+                    log.error("document_worker_poller_unconfirmed org=%s", org)
+            time.sleep(3)
+
+    threading.Thread(target=_loop, name="eliot-document-worker", daemon=True).start()
 
 
 def db_params():
@@ -169,7 +237,7 @@ class JobBudget:
 
 def process_one(org, store=None):
     """At most one read and one model attempt. Never retry any failed claim/gate."""
-    if org not in allowed_organizations():
+    if not org_may_process(org):
         return "disabled"
     store = store if store is not None else Store()
     if company_on_break(org, store):
