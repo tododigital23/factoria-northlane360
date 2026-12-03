@@ -243,6 +243,10 @@ def summary(feed):
             except Exception as exc:
                 print("company_db: ping MySQL FALLÓ", type(exc).__name__, str(exc)[:180], flush=True)
                 return None, "portal_unreachable"
+            # Feed custom/conector sin consultas útiles → no devolver agentes=[] como éxito.
+            if feed.get("from_connector") or feed.get("store_profile") == "custom":
+                print("company_db: summary sin vigilantes (conector)", flush=True)
+                return None, "no_watchers"
         for watcher in watchers:
             if watcher["id"] in seen:
                 continue
@@ -281,6 +285,10 @@ def summary(feed):
                            "estado": state, "alertas": level_counts, "avisos": notices})
     except Exception:
         return None, "portal_unreachable"
+    if not agents and (feed.get("from_connector") or feed.get("store_profile") == "custom"):
+        # Vigilantes rechazados por validación o todos filtrados: no fingir ok vacío.
+        print("company_db: summary agentes vacíos tras validar watchers", flush=True)
+        return None, "no_watchers"
     queries = list(_queries(feed))
     actions = list(_actions(feed))
     payload = {"ok": True, "empresa": slug if re.fullmatch(r"^[a-z0-9-]{2,40}$", slug) else "empresa",

@@ -201,6 +201,40 @@ def create(organization_id: UUID, body: ObjectiveBreakdown,
         if 'Conflicting plan retry' in text:
             raise HTTPException(409, 'This save request conflicts with a previous attempt; start a new proposal') from None
         raise
+    # Tras commit: company-db → borrador automático (sin paso manual de «Generar borrador»).
+    auto_runs = []
+    for step, saved in zip(body.steps, result.get('steps') or []):
+        if not step.repository.startswith('company-db/'):
+            continue
+        task_id = saved.get('task_id')
+        worker_id = saved.get('worker_id') or str(step.worker_id)
+        if not task_id or not worker_id:
+            continue
+        try:
+            from app import eliot_auto_analysis as auto_analysis
+            auto = auto_analysis.start_for_owner_task_async(
+                organization_id, task_id, worker_id, subject)
+            auto_runs.append({
+                'task_id': str(task_id),
+                'execution_started': bool(auto.get('execution_started')),
+                'run_status': auto.get('run_status'),
+                'reason': auto.get('reason'),
+            })
+        except Exception:
+            print('objective_planning: auto_analysis FALLÓ tras guardar plan', flush=True)
+            auto_runs.append({
+                'task_id': str(task_id),
+                'execution_started': False,
+                'run_status': None,
+                'reason': 'auto_failed',
+            })
+    result = dict(result)
+    if auto_runs:
+        result['execution_started'] = any(r.get('execution_started') for r in auto_runs)
+        result['auto_analysis'] = auto_runs
+        first = auto_runs[0]
+        result['run_status'] = first.get('run_status')
+        result['auto_reason'] = first.get('reason')
     # Return only after the entire transaction has committed.
     return result
 

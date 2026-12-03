@@ -32,11 +32,35 @@ def _render_section(title: str, lines: list[str]) -> str:
     return f"## {title}\n{body}\n"
 
 
+def _row_line(row: dict) -> str:
+    parts = []
+    for k, v in list(row.items())[:12]:
+        parts.append(f"{k}={v}")
+    return ", ".join(parts)[:240]
+
+
+def _evidence_rows(cdb, db_url: str, table: str, cols: list[str], limit: int = 8) -> list[str]:
+    if not cols:
+        return []
+    select_cols = ", ".join(cols[:8])
+    try:
+        rows = cdb.run_select(db_url, f"SELECT {select_cols} FROM {table} LIMIT {limit}")
+    except Exception:
+        try:
+            rows = cdb.run_select(db_url, f"SELECT * FROM {table} LIMIT {min(limit, 5)}")
+        except Exception:
+            return []
+    out = []
+    for row in rows or []:
+        if isinstance(row, dict):
+            out.append(_row_line(row))
+    return out
+
+
 def _snapshot_from_feed(feed: dict, path: str) -> str:
     """Markdown acotado a partir del feed de la tienda (consultas allowlisted)."""
     from app import eliot_company_db as cdb
 
-    title = _title_for(path)
     chunks = [
         f"# {_title_for(path)}",
         "",
@@ -50,7 +74,9 @@ def _snapshot_from_feed(feed: dict, path: str) -> str:
     except Exception:
         summary, err = None, "summary_failed"
     agents_error = 0
-    if summary and isinstance(summary.get("agentes"), list):
+    agents_ok = False
+    if summary and isinstance(summary.get("agentes"), list) and summary["agentes"]:
+        agents_ok = True
         lines = []
         detail = []
         for a in summary["agentes"][:12]:
@@ -88,6 +114,8 @@ def _snapshot_from_feed(feed: dict, path: str) -> str:
             chunks.append(_render_section("Detalle de avisos", detail))
     elif err:
         chunks.append(_render_section("Vigilancia", [f"No disponible ({err})"]))
+    else:
+        chunks.append(_render_section("Vigilancia", ["Sin vigilantes activos; se adjunta evidencia directa de MySQL."]))
 
     # Cifras del día cuando el path es reporte o pedidos.
     if path in ("docs/ops/reporte-diario.md", "docs/ops/pedidos.md", "docs/ops/mejora-continua.md"):
@@ -110,7 +138,7 @@ def _snapshot_from_feed(feed: dict, path: str) -> str:
 
     # Listados WHMCS (ids/estado) para que el borrador pueda proponer por pedido/factura.
     if path in ("docs/ops/pedidos.md", "docs/ops/reporte-diario.md") and feed.get("store_profile") == "whmcs":
-        for kind, title in (("pedidos", "Pedidos WHMCS recientes"), ("facturas", "Facturas WHMCS abiertas")):
+        for kind, section_title in (("pedidos", "Pedidos WHMCS recientes"), ("facturas", "Facturas WHMCS abiertas")):
             try:
                 rows = cdb.query(feed, kind, {})
             except Exception:
@@ -124,37 +152,59 @@ def _snapshot_from_feed(feed: dict, path: str) -> str:
                     if not isinstance(row, dict):
                         continue
                     lines.append(", ".join(f"{k}={row[k]}" for k in row))
-                chunks.append(_render_section(title, lines or ["(sin filas)"]))
+                chunks.append(_render_section(section_title, lines or ["(sin filas)"]))
             elif rows:
-                chunks.append(_render_section(title, [", ".join(f"{k}={rows[k]}" for k in rows)]))
+                chunks.append(_render_section(section_title, [", ".join(f"{k}={rows[k]}" for k in rows)]))
 
-    # Si Vigilancia queda vacía o con errores, enseña tablas/columnas de orders
-    # para que el borrador no invente WHMCS/Woo y el dueño vea el esquema real.
-    need_schema = agents_error or not (
-        summary and isinstance(summary.get("agentes"), list) and summary["agentes"]
+    # Evidencia MySQL SIEMPRE en custom (y si vigilancia falla): tablas, columnas, conteo y filas.
+    db_url = feed.get("db_url") if isinstance(feed.get("db_url"), str) else ""
+    profile = feed.get("store_profile")
+    need_schema = (
+        profile == "custom"
+        or agents_error
+        or not agents_ok
     )
-    if need_schema and isinstance(feed.get("db_url"), str) and feed["db_url"]:
-        try:
-            tables = cdb.list_mysql_tables(feed["db_url"])
-        except Exception:
-            tables = []
+    if need_schema and db_url:
+        tables = feed.get("known_tables") if isinstance(feed.get("known_tables"), list) else None
+        if not tables:
+            try:
+                tables = cdb.list_mysql_tables(db_url)
+            except Exception:
+                tables = []
         if tables:
-            interesting = [t for t in tables if any(x in t for x in ("order", "invoice", "ticket", "client", "wp_", "ps_"))]
-            sample = interesting[:40] or tables[:40]
+            interesting = [
+                t for t in tables
+                if any(x in str(t).lower() for x in ("order", "invoice", "ticket", "client", "wp_", "ps_", "product", "chat"))
+            ]
+            sample = interesting[:40] or list(tables)[:40]
             chunks.append(_render_section(
                 "Tablas vistas en MySQL",
-                [f"{len(tables)} tablas; muestra: " + ", ".join(sample)],
+                [f"{len(tables)} tablas; muestra: " + ", ".join(str(x) for x in sample)],
             ))
         try:
             from app.eliot_store_feed import table_columns
-            cols = sorted(table_columns(feed["db_url"], "orders"))
-            if cols:
-                chunks.append(_render_section("Columnas de orders", [", ".join(cols[:60])]))
-            count_rows = cdb.run_select(feed["db_url"], "SELECT COUNT(*) AS n FROM orders")
-            if count_rows and isinstance(count_rows[0], dict) and count_rows[0].get("n") is not None:
-                chunks.append(_render_section("Conteo orders", [f"Filas: {count_rows[0].get('n')}"]))
-        except Exception:
-            pass
+            for table in ("orders", "end_clients", "products", "chat_conversations"):
+                if tables and table not in {str(t).lower() for t in tables}:
+                    # Sin listado fiable: igual probar orders/end_clients.
+                    if table not in ("orders", "end_clients"):
+                        continue
+                cols = sorted(table_columns(db_url, table))
+                if not cols and table not in ("orders", "end_clients"):
+                    continue
+                if cols:
+                    chunks.append(_render_section(f"Columnas de {table}", [", ".join(cols[:60])]))
+                try:
+                    count_rows = cdb.run_select(db_url, f"SELECT COUNT(*) AS n FROM {table}")
+                    if count_rows and isinstance(count_rows[0], dict) and count_rows[0].get("n") is not None:
+                        chunks.append(_render_section(f"Conteo {table}", [f"Filas: {count_rows[0].get('n')}"]))
+                except Exception:
+                    pass
+                prefer = [c for c in ("id", "status", "state", "created_at", "updated_at", "total", "email", "name", "nombre") if c in cols]
+                evidence = _evidence_rows(cdb, db_url, table, prefer or cols[:6], limit=8)
+                if evidence:
+                    chunks.append(_render_section(f"Muestra {table}", evidence))
+        except Exception as exc:
+            print("store_ops: evidencia FALLÓ", type(exc).__name__, str(exc)[:120], flush=True)
 
     if path == "docs/ops/mejora-continua.md":
         chunks.append(_render_section(
@@ -164,7 +214,7 @@ def _snapshot_from_feed(feed: dict, path: str) -> str:
 
     text = "\n".join(chunks).strip() + "\n"
     # Límite alineado con el análisis documental.
-    return text[:12000]
+    return text[:14000]
 
 
 def read_store_ops_document(organization_id: str | UUID, repository: str, path: str) -> dict:

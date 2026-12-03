@@ -387,7 +387,19 @@ def test_saved_connector(organization_id: UUID, connector_id: UUID, authorizatio
         result = ack[0] if ack else None
     if not isinstance(result, dict) or result.get("tested") is not True:
         raise HTTPException(503, "Connector test unconfirmed")
-    return {"organization_id": str(organization_id), "connector_id": str(connector_id), "ok": ok, "error": error}
+    out = {"organization_id": str(organization_id), "connector_id": str(connector_id), "ok": ok, "error": error}
+    # Tras Probar OK: detecta perfil/vigilantes ya (sin esperar a un plan manual).
+    if ok and meta.get("kind") in ("mysql", "mariadb"):
+        try:
+            from app.eliot_store_feed import feed_from_connector
+            feed = feed_from_connector(organization_id)
+            if feed:
+                out["store_profile"] = feed.get("store_profile")
+                out["watchers"] = len(feed.get("watchers") or [])
+                out["tables_sample"] = (feed.get("tables_sample") or [])[:12]
+        except Exception as exc:
+            print("connectors: warm feed FALLÓ", type(exc).__name__, str(exc)[:120], flush=True)
+    return out
 
 
 @router.post("/{organization_id}/connectors/{connector_id}/remove")

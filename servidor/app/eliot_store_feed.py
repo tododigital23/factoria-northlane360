@@ -65,22 +65,46 @@ def is_custom_shop(names: set[str]) -> bool:
 
 
 def table_columns(db_url: str, table: str) -> set[str]:
+    """Columnas reales. information_schema primero; SHOW COLUMNS si el hosting lo niega."""
     if not SAFE_TABLE.fullmatch(table or ""):
         return set()
+    out: set[str] = set()
+
+    def _absorb(rows):
+        for r in rows or []:
+            if isinstance(r, dict):
+                c = str(r.get("c") or r.get("C") or r.get("COLUMN_NAME") or r.get("Field") or "").lower()
+            else:
+                c = str(r[0] if r else "").lower()
+            if COL_NAME.fullmatch(c):
+                out.add(c)
+
     try:
         from app.eliot_company_db import run_select
-        rows = run_select(
+        _absorb(run_select(
             db_url,
             "SELECT column_name AS c FROM information_schema.columns "
-            f"WHERE table_schema = DATABASE() AND table_name = '{table}'",
-        )
+            f"WHERE table_schema = DATABASE() AND LOWER(table_name) = LOWER('{table}')",
+        ))
     except Exception:
-        return set()
-    out: set[str] = set()
-    for r in rows:
-        c = str(r.get("c") or r.get("C") or r.get("COLUMN_NAME") or "").lower()
-        if COL_NAME.fullmatch(c):
-            out.add(c)
+        pass
+    if out:
+        return out
+    # Hosting compartido a menudo bloquea information_schema.
+    try:
+        from app.eliot_company_db import _sql_engine
+        from sqlalchemy import text
+        engine, info = _sql_engine(db_url)
+        if info["engine"] not in ("mysql", "mariadb"):
+            return out
+        try:
+            with engine.connect() as conn:
+                rows = conn.execute(text(f"SHOW COLUMNS FROM `{table}`")).fetchmany(80)
+                _absorb([{"Field": row[0]} for row in rows if row])
+        finally:
+            engine.dispose()
+    except Exception:
+        pass
     return out
 
 
@@ -91,10 +115,20 @@ def _pick_col(cols: set[str], *candidates: str) -> str | None:
     return None
 
 
-def _watchers_custom(db_url: str, prefix: str) -> list[dict]:
-    """Vigilantes según columnas reales de una tienda a medida."""
-    p = prefix[:5]
-    ocols = table_columns(db_url, "orders")
+def _ref_stem(prefix: str) -> str:
+    """Prefijo válido para company_db.REF_PREFIX: 2–5 letras minúsculas."""
+    stem = re.sub(r"[^a-z]", "", (prefix or "").lower())[:5]
+    if len(stem) < 2:
+        stem = (stem + "td")[:2]
+    return stem
+
+
+def _watchers_custom(db_url: str, prefix: str, *, known_tables: set[str] | None = None) -> list[dict]:
+    """Vigilantes según columnas reales. No depende de _table_alive (timeouts en cadena)."""
+    p = _ref_stem(prefix)
+    known = {t.lower() for t in (known_tables or set())}
+    # Perfil custom: no re-probar _table_alive (timeouts); summary ejecuta el SELECT.
+    ocols = table_columns(db_url, "orders") if db_url else set()
     idf = _pick_col(ocols, "id", "order_id", "pedido_id", "num", "number") or "id"
     status = _pick_col(
         ocols, "status", "order_status", "state", "estado", "order_state", "payment_state",
@@ -129,15 +163,15 @@ def _watchers_custom(db_url: str, prefix: str) -> list[dict]:
             "titulo": "Hay pedidos pagados sin completar",
             "propuesta": "Revisalos en el panel de la tienda y avisa a los clientes.",
         })
-    elif _table_alive(db_url, "orders"):
-        # Esquema distinto (Netplayer u otros): al menos listar pedidos recientes.
+    else:
+        # Netplayer / esquema distinto: siempre listar pedidos (sin gate _table_alive).
         order_by = when or idf
         out.append({
             "id": "pedidos", "nombre": "Vigilante de pedidos", "capacidad": "orders",
             "sql": f"SELECT {idf} AS id FROM orders ORDER BY {order_by} DESC LIMIT 20",
             "nivel": "info", "clave": "pedidos_recientes", "ref_prefix": f"{p}-ORD-", "id_field": "id",
             "titulo": "Hay pedidos recientes en la tabla orders",
-            "propuesta": "Revisa estados y fechas en el panel; el esquema no expone status/created_at estándar.",
+            "propuesta": "Revisa estados y fechas en el panel; el esquema no expone columnas status o created at.",
         })
 
     fail_sql = None
@@ -161,57 +195,86 @@ def _watchers_custom(db_url: str, prefix: str) -> list[dict]:
             "propuesta": "Comprueba la pasarela y el estado del pedido.",
         })
 
-    if _table_alive(db_url, "store_activity_log"):
-        lcols = table_columns(db_url, "store_activity_log")
-        lid = _pick_col(lcols, "id") or "id"
-        lwhen = _pick_col(lcols, "created_at", "updated_at")
-        if "resolved_at" in lcols:
-            log_sql = f"SELECT {lid} AS id FROM store_activity_log WHERE resolved_at IS NULL ORDER BY {lwhen or lid} DESC LIMIT 20"
-        elif _pick_col(lcols, "level", "severity", "type") and lwhen:
-            lvl = _pick_col(lcols, "level", "severity", "type")
-            log_sql = (
-                f"SELECT {lid} AS id FROM store_activity_log WHERE {lvl} IN "
-                f"('error','critical','alert','fail','failed') "
-                f"AND {lwhen} >= (CURDATE() - INTERVAL 2 DAY) ORDER BY {lwhen} DESC LIMIT 20"
-            )
-        elif lwhen:
-            log_sql = (
-                f"SELECT {lid} AS id FROM store_activity_log "
-                f"WHERE {lwhen} >= (CURDATE() - INTERVAL 1 DAY) ORDER BY {lwhen} DESC LIMIT 20"
-            )
-        else:
-            log_sql = None
-        if log_sql:
+    want_log = (not known) or ("store_activity_log" in known)
+    if want_log:
+        lcols = table_columns(db_url, "store_activity_log") if db_url else set()
+        if lcols or "store_activity_log" in known:
+            lid = _pick_col(lcols, "id") or "id"
+            lwhen = _pick_col(lcols, "created_at", "updated_at")
+            if "resolved_at" in lcols:
+                log_sql = f"SELECT {lid} AS id FROM store_activity_log WHERE resolved_at IS NULL ORDER BY {lwhen or lid} DESC LIMIT 20"
+            elif _pick_col(lcols, "level", "severity", "type") and lwhen:
+                lvl = _pick_col(lcols, "level", "severity", "type")
+                log_sql = (
+                    f"SELECT {lid} AS id FROM store_activity_log WHERE {lvl} IN "
+                    f"('error','critical','alert','fail','failed') "
+                    f"AND {lwhen} >= (CURDATE() - INTERVAL 2 DAY) ORDER BY {lwhen} DESC LIMIT 20"
+                )
+            elif lwhen:
+                log_sql = (
+                    f"SELECT {lid} AS id FROM store_activity_log "
+                    f"WHERE {lwhen} >= (CURDATE() - INTERVAL 1 DAY) ORDER BY {lwhen} DESC LIMIT 20"
+                )
+            elif "store_activity_log" in known:
+                log_sql = f"SELECT {lid} AS id FROM store_activity_log ORDER BY {lid} DESC LIMIT 20"
+            else:
+                log_sql = None
+            if log_sql:
+                out.append({
+                    "id": "fallos", "nombre": "Vigilante de fallos", "capacidad": "monitoring", "sql": log_sql,
+                    "nivel": "importante", "clave": "fallos_abiertos", "ref_prefix": f"{p}-ERR-", "id_field": "id",
+                    "titulo": "Hay fallos abiertos en la tienda",
+                    "propuesta": "Revisa el registro de actividad y prioriza lo que afecte a pedidos.",
+                })
+
+    want_chat = (not known) or ("chat_conversations" in known)
+    if want_chat:
+        ccols = table_columns(db_url, "chat_conversations") if db_url else set()
+        if ccols or "chat_conversations" in known:
+            cid = _pick_col(ccols, "id", "conversation_id") or "id"
+            cst = _pick_col(ccols, "status", "state")
+            cup = _pick_col(ccols, "updated_at", "created_at", "last_message_at")
+            if cst and cup:
+                chat_sql = (
+                    f"SELECT {cid} AS id FROM chat_conversations WHERE {cst} IN "
+                    f"('open','waiting','pending','abierto','activo') ORDER BY {cup} DESC LIMIT 20"
+                )
+            elif cup:
+                chat_sql = (
+                    f"SELECT {cid} AS id FROM chat_conversations "
+                    f"WHERE {cup} >= (CURDATE() - INTERVAL 1 DAY) ORDER BY {cup} DESC LIMIT 20"
+                )
+            else:
+                chat_sql = f"SELECT {cid} AS id FROM chat_conversations ORDER BY {cid} DESC LIMIT 20"
             out.append({
-                "id": "fallos", "nombre": "Vigilante de fallos", "capacidad": "monitoring", "sql": log_sql,
-                "nivel": "importante", "clave": "fallos_abiertos", "ref_prefix": f"{p}-ERR-", "id_field": "id",
-                "titulo": "Hay fallos abiertos en la tienda",
-                "propuesta": "Revisa el registro de actividad y prioriza lo que afecte a pedidos.",
+                "id": "chats", "nombre": "Vigilante de atencion", "capacidad": "email", "sql": chat_sql,
+                "nivel": "info", "clave": "chats_pendientes", "ref_prefix": f"{p}-MSG-", "id_field": "id",
+                "titulo": "Hay chats o tickets abiertos",
+                "propuesta": "Responde o cierra lo pendiente en atencion al cliente.",
             })
 
-    if _table_alive(db_url, "chat_conversations"):
-        ccols = table_columns(db_url, "chat_conversations")
-        cid = _pick_col(ccols, "id", "conversation_id") or "id"
-        cst = _pick_col(ccols, "status", "state")
-        cup = _pick_col(ccols, "updated_at", "created_at", "last_message_at")
-        if cst and cup:
-            chat_sql = (
-                f"SELECT {cid} AS id FROM chat_conversations WHERE {cst} IN "
-                f"('open','waiting','pending','abierto','activo') ORDER BY {cup} DESC LIMIT 20"
-            )
-        elif cup:
-            chat_sql = (
-                f"SELECT {cid} AS id FROM chat_conversations "
-                f"WHERE {cup} >= (CURDATE() - INTERVAL 1 DAY) ORDER BY {cup} DESC LIMIT 20"
-            )
-        else:
-            chat_sql = f"SELECT {cid} AS id FROM chat_conversations LIMIT 20"
-        out.append({
-            "id": "chats", "nombre": "Vigilante de atencion", "capacidad": "email", "sql": chat_sql,
-            "nivel": "info", "clave": "chats_pendientes", "ref_prefix": f"{p}-MSG-", "id_field": "id",
-            "titulo": "Hay chats o tickets abiertos",
-            "propuesta": "Responde o cierra lo pendiente en atencion al cliente.",
-        })
+    # Clientes finales (Netplayer): evidencia real para el borrador.
+    want_clients = (not known) or ("end_clients" in known)
+    if want_clients:
+        ecols = table_columns(db_url, "end_clients") if db_url else set()
+        if ecols or "end_clients" in known:
+            eid = _pick_col(ecols, "id", "client_id", "user_id", "customer_id") or "id"
+            ewhen = _pick_col(ecols, "created_at", "registered_at", "updated_at", "date", "created")
+            if ewhen:
+                client_sql = (
+                    f"SELECT {eid} AS id FROM end_clients "
+                    f"WHERE {ewhen} >= (CURDATE() - INTERVAL 7 DAY) ORDER BY {ewhen} DESC LIMIT 20"
+                )
+                clave, titulo = "clientes_recientes", "Hay clientes finales recientes (7 dias)"
+            else:
+                client_sql = f"SELECT {eid} AS id FROM end_clients ORDER BY {eid} DESC LIMIT 20"
+                clave, titulo = "clientes_listado", "Hay clientes finales en end clients"
+            out.append({
+                "id": "clientes", "nombre": "Vigilante de clientes", "capacidad": "orders",
+                "sql": client_sql, "nivel": "info", "clave": clave, "ref_prefix": f"{p}-CLI-",
+                "id_field": "id", "titulo": titulo,
+                "propuesta": "Usa estos ids junto con pedidos para el informe operativo.",
+            })
     return out
 
 
@@ -508,48 +571,80 @@ def _whmcs_probe(db_url: str) -> dict:
     return {"profile": "whmcs", "table_prefix": "", "hpos": False}
 
 
+def _custom_alive(db_url: str) -> bool:
+    """True si la base parece tienda a medida (orders ± clientes).
+
+    Si SHOW TABLES funciona, decide solo con nombres (no inventar custom
+    porque un SELECT mockeado «responde» a cualquier tabla).
+    """
+    try:
+        from app.eliot_company_db import list_mysql_tables
+        names = {n.lower() for n in list_mysql_tables(db_url)}
+    except Exception:
+        names = set()
+    if names:
+        if is_custom_shop(names):
+            return True
+        if is_whmcs(names):
+            return False
+        if "orders" in names and not any(
+            n.endswith("_posts") or n.endswith("_wc_orders") or (n.startswith("ps_") and "order" in n)
+            for n in names
+        ):
+            return True
+        return False
+    # Sin listado fiable: SELECT mínimo (orders + companion).
+    if not _table_alive(db_url, "orders"):
+        return False
+    return (
+        _table_alive(db_url, "end_clients")
+        or _table_alive(db_url, "chat_conversations")
+        or _table_alive(db_url, "products")
+    )
+
+
 def resolve_mysql_shape(db_url: str, preferred: str, ref_prefix: str, hint_prefix: str | None = None) -> dict:
     """Elige el perfil/prefijo con más consultas que funcionan.
 
-    Nunca elige «generic» en MySQL de tienda: una tabla orders suelta puede
-    ganar con 1 consulta y dejar vigilantes Woo en rojo.
-    WHMCS: camino corto (sin puntuación Woo) para no colgar Operación tienda.
+    El esquema real gana al label (Hostinger ≠ WHMCS). Nunca devolver Woo
+    en silencio cuando existe orders/end_clients.
     """
-    # Camino corto WHMCS: label/env o tablas tbl* → no probar Woo/Presta (evita timeouts en cadena).
-    # Si el label decía WHMCS pero la base es custom (orders/end_clients), caer a custom.
+    # 0) Esquema Netplayer / custom: siempre primero.
+    if preferred == "custom" or _custom_alive(db_url):
+        print("store_feed: perfil custom (esquema o preferred)", flush=True)
+        return {"profile": "custom", "table_prefix": hint_prefix or "wp_", "hpos": False}
+
+    # Camino corto WHMCS solo si el preferred lo pide y no hay custom.
     if preferred == "whmcs":
         shape = _whmcs_probe(db_url)
-        if shape.get("tables_missing"):
-            try:
-                from app.eliot_company_db import list_mysql_tables
-                names = {n.lower() for n in list_mysql_tables(db_url)}
-            except Exception:
-                names = set()
-            if is_custom_shop(names):
-                print("store_feed: preferred whmcs sin tbl*; fallback custom", flush=True)
-                return {"profile": "custom", "table_prefix": "wp_", "hpos": False}
+        if shape.get("tables_missing") and _custom_alive(db_url):
+            print("store_feed: preferred whmcs sin tbl*; fallback custom", flush=True)
+            return {"profile": "custom", "table_prefix": "wp_", "hpos": False}
         print("store_feed: perfil whmcs preferred tables_missing", bool(shape.get("tables_missing")), flush=True)
         return shape
 
     probed = probe_store_shape(db_url, hint_prefix=hint_prefix)
+    if probed.get("profile") == "custom":
+        return {"profile": "custom", "table_prefix": probed.get("table_prefix") or "wp_", "hpos": False}
     if probed.get("profile") == "whmcs":
         shape = _whmcs_probe(db_url)
+        if shape.get("tables_missing") and _custom_alive(db_url):
+            return {"profile": "custom", "table_prefix": "wp_", "hpos": False}
         print("store_feed: perfil whmcs probed tables_missing", bool(shape.get("tables_missing")), flush=True)
         return shape
 
     tip = probed.get("table_prefix") or hint_prefix or "wp_"
-    # Custom / presta / woo claros: confiar (custom no debe caer a Woo wp_*).
-    if preferred == "custom":
-        print("store_feed: perfil custom preferred", flush=True)
-        return {"profile": "custom", "table_prefix": tip, "hpos": False}
-    if probed.get("profile") in ("custom", "prestashop", "woocommerce"):
+    if probed.get("profile") in ("prestashop", "woocommerce"):
         sc = score_shape(db_url, probed, ref_prefix, max_watchers=2)
-        if sc > 0 or probed.get("profile") == "custom":
+        if sc > 0:
             print(
                 "store_feed: perfil", probed["profile"], "prefijo", probed.get("table_prefix"),
                 "hpos", bool(probed.get("hpos")), "score", sc, "fast", flush=True,
             )
             return probed
+        if _table_alive(db_url, "orders"):
+            print("store_feed: woo/presta score 0; fallback custom por orders", flush=True)
+            return {"profile": "custom", "table_prefix": tip, "hpos": False}
 
     raw = [
         probed,
@@ -596,12 +691,12 @@ def resolve_mysql_shape(db_url: str, preferred: str, ref_prefix: str, hint_prefi
 
 
 def _watchers(profile: str, prefix: str, *, table_prefix: str = "wp_", hpos: bool = False,
-              db_url: str | None = None) -> list[dict]:
+              db_url: str | None = None, known_tables: set[str] | None = None) -> list[dict]:
     """Consultas de solo lectura. Si la tienda no tiene esas tablas, ese vigilante queda en silencio."""
-    p = prefix[:5]
+    p = _ref_stem(prefix)
     tp = table_prefix if TABLE_PREFIX.fullmatch(table_prefix or "") else "wp_"
     if profile == "custom":
-        return _watchers_custom(db_url or "", prefix) if db_url else []
+        return _watchers_custom(db_url or "", prefix, known_tables=known_tables) if db_url else []
     if profile == "woocommerce" and hpos:
         return [
             {
@@ -821,11 +916,12 @@ def profile_for(organization_id: str, label: str = "") -> str:
         return "woocommerce"
     if "presta" in text:
         return "prestashop"
-    # «netplayer» NO es WHMCS: su MySQL usa orders/end_clients (perfil custom).
-    if any(k in text for k in ("whmcs", "billing", "hostinger", "digitalhosting")):
-        return "whmcs"
-    if "netplayer" in text:
+    # Netplayer / tiendas a medida ANTES que palabras de hosting (Hostinger ≠ WHMCS).
+    if "netplayer" in text or "end_clients" in text:
         return "custom"
+    if any(k in text for k in ("whmcs", "billing")):
+        return "whmcs"
+    # hostinger/digitalhosting: no forzar WHMCS; el esquema decide en resolve_mysql_shape.
     default = (os.getenv("ELIOT_STORE_PROFILE") or "generic").strip().lower()
     return default if default in PROFILES else "generic"
 
@@ -965,7 +1061,7 @@ def feed_from_connector(organization_id: UUID):
     except ValueError:
         return None
     profile = profile_for(str(organization_id), meta.get("label") or "")
-    prefix = re.sub(r"[^a-z]", "", (meta.get("label") or "tienda").lower())[:4] or "td"
+    prefix = _ref_stem(re.sub(r"[^a-z]", "", (meta.get("label") or "tienda").lower())[:4])
     table_prefix, hpos = "wp_", False
     hint_prefix = None
     label = meta.get("label") or ""
@@ -974,19 +1070,45 @@ def feed_from_connector(organization_id: UUID):
         hint_prefix = m.group(1)
     tables_missing = False
     tables_sample: list[str] = []
+    known_tables: set[str] = set()
     if meta["kind"] in ("mysql", "mariadb"):
+        try:
+            from app.eliot_company_db import list_mysql_tables
+            known_tables = {n.lower() for n in list_mysql_tables(db_url)}
+            tables_sample = sorted(known_tables)[:20]
+        except Exception as exc:
+            print("store_feed: SHOW TABLES FALLÓ", type(exc).__name__, str(exc)[:120], flush=True)
         shape = resolve_mysql_shape(db_url, profile, prefix, hint_prefix=hint_prefix)
         profile = shape["profile"]
         table_prefix = shape["table_prefix"]
         hpos = bool(shape.get("hpos"))
         tables_missing = bool(shape.get("tables_missing"))
         sample = shape.get("tables_sample")
-        if isinstance(sample, list):
+        if isinstance(sample, list) and sample:
             tables_sample = [str(x)[:80] for x in sample[:20]]
-    watchers = [] if tables_missing else _watchers(profile, prefix, table_prefix=table_prefix, hpos=hpos, db_url=db_url)
+        # Si preferred/label falló pero el listado muestra Netplayer, forzar custom.
+        if profile != "custom" and is_custom_shop(known_tables):
+            profile = "custom"
+            tables_missing = False
+            print("store_feed: override custom por SHOW TABLES", flush=True)
+    watchers = [] if tables_missing else _watchers(
+        profile, prefix, table_prefix=table_prefix, hpos=hpos, db_url=db_url,
+        known_tables=known_tables or None,
+    )
     if meta["kind"] in ("mysql", "mariadb"):
         for w in watchers:
             w["sql"] = _mysql_intervals(w["sql"])
+    # Sin vigilantes en custom = fallo duro (no devolver feed «ok» vacío).
+    if profile == "custom" and not tables_missing and not watchers:
+        print("store_feed: custom sin vigilantes; inyectando pedidos_recientes", flush=True)
+        stem = _ref_stem(prefix)
+        watchers = [{
+            "id": "pedidos", "nombre": "Vigilante de pedidos", "capacidad": "orders",
+            "sql": "SELECT id AS id FROM orders ORDER BY id DESC LIMIT 20",
+            "nivel": "info", "clave": "pedidos_recientes", "ref_prefix": f"{stem}-ORD-",
+            "id_field": "id", "titulo": "Hay pedidos recientes en la tabla orders",
+            "propuesta": "Revisa estados y fechas en el panel de la tienda.",
+        }]
     slug = re.sub(r"[^a-z0-9-]", "-", (meta.get("label") or "tienda").lower())[:40]
     if not SLUG.fullmatch(slug):
         slug = "tienda"
@@ -1009,5 +1131,6 @@ def feed_from_connector(organization_id: UUID):
         "hpos": hpos,
         "tables_missing": tables_missing,
         "tables_sample": tables_sample,
+        "known_tables": sorted(known_tables)[:80],
         "from_connector": True,
     }

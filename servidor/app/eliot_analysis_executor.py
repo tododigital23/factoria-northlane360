@@ -21,7 +21,7 @@ NOTICE_DB = (
 )
 # 017 exige result_text BETWEEN 1 AND 4000; no generar por encima o falla el finish.
 MAX_REPORT_CHARS = 4000
-MAX_DB_CHARS = 8000
+MAX_DB_CHARS = 12000
 
 
 def _query_motor_enabled(cur, organization_id: str) -> bool | None:
