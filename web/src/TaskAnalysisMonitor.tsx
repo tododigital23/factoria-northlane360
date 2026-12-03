@@ -23,6 +23,8 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
  const [busy,setBusy]=useState(false);
  const [autoNote,setAutoNote]=useState("");
  const rateRetry=useRef(false);
+ const autoTried=useRef(false);
+ const motorWasOff=useRef(false);
  const root=API_ROOT+"/v1/me/organizations/"+encodeURIComponent(organizationId);
  const taskBase=root+"/tasks/"+encodeURIComponent(taskId)+"/execution";
  const pending=taskStatus==="pending";
@@ -41,8 +43,9 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
   }});
  }
 
- async function refresh(){
-  setBusy(true);setError("");
+ async function refresh(opts?:{clearError?:boolean}){
+  setBusy(true);
+  if(opts?.clearError)setError("");
   try{
    const access=await token(false);
    const headers={Authorization:"Bearer "+access};
@@ -69,12 +72,24 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
      a&&a.state==="approved"&&(!workerId||a.worker_id===workerId)&&Date.parse(a.expires_at)>Date.now()):undefined;
     setApproval(live||null);
    }else setApproval(null);
-  }catch{setError("No se pudo leer el estado del análisis.");setRuns(null);}
+  }catch{
+   setError(prev=>prev||"No se pudo leer el estado del análisis.");
+   setRuns(null);
+  }
   finally{setBusy(false);}
  }
 
- const autoTried=useRef(false);
- useEffect(()=>{autoTried.current=false;rateRetry.current=false;void refresh();},[organizationId,taskId,workerId]);
+ useEffect(()=>{autoTried.current=false;rateRetry.current=false;motorWasOff.current=false;setError("");void refresh({clearError:true});},[organizationId,taskId,workerId]);
+
+ // Si el motor estaba apagado y ahora está ON, vuelve a intentar el borrador solo.
+ useEffect(()=>{
+  if(cap?.enabled===false){motorWasOff.current=true;return;}
+  if(cap?.enabled===true&&motorWasOff.current){
+   motorWasOff.current=false;
+   autoTried.current=false;
+   rateRetry.current=false;
+  }
+ },[cap]);
 
  async function generateNow(){
   if(busy||!workerId){
@@ -83,6 +98,10 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
   }
   if(!pending){
    setError("La tarea no está pending; no se puede generar un borrador nuevo.");
+   return;
+  }
+  if(cap!==null&&cap.enabled===false){
+   setError(cap.detail||"Motor IA apagado o sin OpenAI. Actívalo en Gestionar empresa → Perfil (esta empresa).");
    return;
   }
   setBusy(true);setError("");setStatus("");
@@ -125,21 +144,22 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
     let detail="";
     try{const b:unknown=await res.json();if(b&&typeof b==="object"&&typeof (b as {detail?:unknown}).detail==="string")detail=(b as {detail:string}).detail;}catch{/* */}
     if(res.status===503){
-     throw Error(detail||"Motor IA apagado o sin OpenAI en la plataforma. Actívalo en Gestionar empresa → Perfil → Motor IA (empresa Netplayer, no Digital Services).");
+     throw Error(detail||"Motor IA apagado o sin OpenAI en la plataforma. Actívalo en Gestionar empresa → Perfil → Motor IA (esta empresa).");
     }
     throw Error(detail||("No se generó el borrador (HTTP "+res.status+")."));
    }
    const answer:unknown=await res.json();
    if(!answer||typeof answer!=="object")throw Error("Respuesta inválida");
-   const a=answer as {status:string};
+   const a=answer as {status:string;report?:string|null};
    setStatus(a.status==="completed"
     ?"Borrador YA hecho. «pending» solo significa que puedes revisarlo; no es que falte trabajo del agente."
     :a.status==="failed"
-     ?"El intento falló y quedó registrado. Mira el motivo abajo."
-     :"Ejecución registrada. Actualiza para ver el resultado.");
+     ?"El intento falló y quedó registrado. Mira el motivo abajo o pulsa Reintentar."
+     :"Ejecución registrada. Si no ves el informe, pulsa Actualizar.");
    if(a.status==="completed")setAutoNote("");
    setApproval(null);
-   await refresh();
+   // No borrar el mensaje de estado al refrescar.
+   await refresh({clearError:false});
   }catch(err){
    setError(err instanceof Error?err.message:"No se pudo generar el borrador.");
   }finally{setBusy(false);}
@@ -182,11 +202,12 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
    ||(cap.reason==="platform_openai_missing"
     ?"Aviso: el Motor IA de la empresa está bien, pero falta OpenAI en la plataforma (Railway)."
     :cap.reason==="motor_off"
-     ?"Aviso: Motor IA apagado en esta empresa (Netplayer). Actívalo en Gestionar empresa → Perfil (no vale el de Digital Services)."
+     ?"Aviso: Motor IA apagado en esta empresa. Actívalo en Gestionar empresa → Perfil (esta empresa, no otra)."
      :"Aviso: el motor IA no está listo. Revisa el perfil de esta empresa y OpenAI en Railway."))
   :"";
  const showGenerate=assigned&&pending&&!hasDraft;
- const showRetry=showGenerate&&(autoTried.current||!!error||runs!==null&&runs.some(r=>r.state==="failed"));
+ // Siempre ofrecer reintento si aún no hay borrador (no depender de autoTried: Actualizar no lo oculta).
+ const showRetry=showGenerate;
  const visibleRuns=(!runs)?null:hasDraft
   ?runs.filter(r=>r.state==="completed"&&!!r.report)
   :runs;
@@ -200,9 +221,9 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
   {status&&<p role="status">{status}</p>}
   {motorOff&&motorHint&&<p role="status">{motorHint}</p>}
   {workerState&&workerState!=="idle"&&showGenerate&&<p role="status">El responsable está en estado «{workerState}». Si el arranque automático falla, déjalo en idle en Trabajadores IA.</p>}
-  {runs&&runs.length===0&&!busy&&!autoNote&&<p role="status">Sin borrador aún; el sistema lo genera solo al asignar.</p>}
+  {runs&&runs.length===0&&!busy&&!autoNote&&!error&&<p role="status">Sin borrador aún. Pulsa «Reintentar borrador» para generarlo ahora.</p>}
   {showRetry&&<p>
-   <button type="button" className="office-primary" disabled={busy} onClick={()=>{autoTried.current=false;void generateNow();}}
+   <button type="button" className="office-primary" disabled={busy||motorOff} onClick={()=>{autoTried.current=true;void generateNow();}}
     style={{display:"inline-block",marginTop:8,padding:"10px 16px",fontWeight:600}}>
     {busy?"Generando…":"Reintentar borrador →"}
    </button>
@@ -218,6 +239,6 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
     <p role="status">Si aún no se aplicó nada: Operación tienda o Telegram «mejora» → «sí» (hace falta ELIOT_COMPANY_DB_WRITES=on).</p>}
   </article>)}
   {hiddenFails>0&&<p role="status">Hubo {hiddenFails} intento{hiddenFails===1?"":"s"} fallido{hiddenFails===1?"":"s"} antes (p. ej. tope de ritmo); el borrador actual es el válido.</p>}
-  <button type="button" className="button-outline" disabled={busy} onClick={()=>void refresh()}>{busy?"Actualizando…":"Actualizar"}</button>
+  <button type="button" className="button-outline" disabled={busy} onClick={()=>void refresh({clearError:false})}>{busy?"Actualizando…":"Actualizar"}</button>
  </section>;
 }
