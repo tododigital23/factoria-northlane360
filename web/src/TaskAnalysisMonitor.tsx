@@ -5,7 +5,7 @@ import {ReportMarkdown} from "./ReportMarkdown";
 
 type Run={id:string;state:string;report:string|null;error_code:string|null;started_at:string;finished_at:string|null;draft_from_title_only:boolean};
 type Approval={id:string;worker_id:string;state:string;expires_at:string};
-type Capability={organization_id:string;enabled:boolean;motor_enabled?:boolean;platform_ready?:boolean;freddy_draft?:boolean;reason?:string;capability?:string;source_scope?:string};
+type Capability={organization_id:string;enabled:boolean;motor_enabled?:boolean;platform_ready?:boolean;freddy_draft?:boolean;reason?:string;detail?:string;capability?:string;source_scope?:string};
 
 type Props={
  organizationId:string;taskId:string;
@@ -121,12 +121,12 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
     headers:{Authorization:"Bearer "+access,"Content-Type":"application/json"},
     body:JSON.stringify({approval_id:approvalId,request_key:runKey})
    });
-   if(res.status===503){
-    throw Error("Motor IA apagado o no configurado para esta empresa. Actívalo en Gestionar empresa → Perfil → Motor IA (hace falta OpenAI configurado en la plataforma).");
-   }
    if(!res.ok){
     let detail="";
     try{const b:unknown=await res.json();if(b&&typeof b==="object"&&typeof (b as {detail?:unknown}).detail==="string")detail=(b as {detail:string}).detail;}catch{/* */}
+    if(res.status===503){
+     throw Error(detail||"Motor IA apagado o sin OpenAI en la plataforma. Actívalo en Gestionar empresa → Perfil → Motor IA (empresa Netplayer, no Digital Services).");
+    }
     throw Error(detail||("No se generó el borrador (HTTP "+res.status+")."));
    }
    const answer:unknown=await res.json();
@@ -178,11 +178,12 @@ export function TaskAnalysisMonitor({organizationId,taskId,workerId=null,workerS
  const hasDraft=!!runs?.some(r=>r.state==="completed"&&!!r.report);
  const motorOff=cap!==null&&cap.enabled===false;
  const motorHint=cap&&cap.enabled===false
-  ?(cap.reason==="platform_openai_missing"
-   ?"Aviso: el Motor IA de la empresa está bien, pero falta OpenAI en la plataforma (Railway: ELIOT_ANALYSIS_EXECUTOR_ENABLED, ELIOT_OPENAI_ENABLED, OPENAI_API_KEY). Si tienes Anthropic/Freddy, reintenta abajo."
-   :cap.reason==="motor_off"
-    ?"Aviso: el motor IA figura apagado para esta empresa. Actívalo en Gestionar empresa → Perfil → Motor IA."
-    :"Aviso: el motor IA no está listo para esta empresa. Revisa Motor IA en el perfil y OpenAI en la plataforma, o reintenta abajo.")
+  ?(cap.detail
+   ||(cap.reason==="platform_openai_missing"
+    ?"Aviso: el Motor IA de la empresa está bien, pero falta OpenAI en la plataforma (Railway)."
+    :cap.reason==="motor_off"
+     ?"Aviso: Motor IA apagado en esta empresa (Netplayer). Actívalo en Gestionar empresa → Perfil (no vale el de Digital Services)."
+     :"Aviso: el motor IA no está listo. Revisa el perfil de esta empresa y OpenAI en Railway."))
   :"";
  const showGenerate=assigned&&pending&&!hasDraft;
  const showRetry=showGenerate&&(autoTried.current||!!error||runs!==null&&runs.some(r=>r.state==="failed"));

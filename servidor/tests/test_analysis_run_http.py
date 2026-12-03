@@ -45,11 +45,16 @@ def test_executor_disabled_fails_before_db_or_provider():
     a,b,c,d=jwt_context()
     with a,b as jwks,c,d, \
       patch("app.eliot_analysis_executor.drafts_available_for",return_value=False), \
+      patch("app.eliot_analysis_executor.capability_for",return_value={
+          "enabled":False,"motor_enabled":False,"platform_ready":True,"freddy_draft":False,
+          "reason":"motor_off","detail":"Motor IA apagado para esta empresa.",
+      }), \
       patch("app.organizations_api.psycopg.connect") as db, \
       patch("app.eliot_analysis_executor.generate_draft") as provider:
         jwks.return_value.get_signing_key_from_jwt.return_value.key="key"
         res=client.post(URL,json=BODY,headers=AUTH)
     assert res.status_code==503
+    assert "Motor IA apagado" in res.json()["detail"]
     db.assert_not_called()
     provider.assert_not_called()
 

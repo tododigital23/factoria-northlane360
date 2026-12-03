@@ -1250,11 +1250,13 @@ def execute_approved_analysis(
     authorization: str | None = Header(default=None),
 ):
     from app.eliot_analysis_executor import (
-        drafts_available_for, generate_draft, generate_draft_anthropic, is_enabled_for,
+        capability_for, drafts_available_for, generate_draft, generate_draft_anthropic,
+        is_enabled_for,
     )
     subject = _require_approval_scope(authorization)
-    if not drafts_available_for(str(organization_id)):
-        raise HTTPException(status_code=503,detail="Bounded analysis executor is disabled for this company")
+    cap = capability_for(str(organization_id), subject=subject)
+    if not drafts_available_for(str(organization_id), subject=subject):
+        raise HTTPException(status_code=503, detail=cap.get("detail") or "Bounded analysis executor is disabled for this company")
     from app import eliot_break
     eliot_break.require_working(subject, organization_id)
     try:
@@ -1287,7 +1289,7 @@ def execute_approved_analysis(
 
     # No locks or DB transactions held over a slow network provider request.
     from app.eliot_durable_budget import enabled as durable_enabled
-    if is_enabled_for(str(organization_id)):
+    if is_enabled_for(str(organization_id), subject=subject):
         draft,reason=generate_draft(str(organization_id),title,**(
             {"verified_subject":subject,"request_key":body.request_key} if durable_enabled() else {}
         ))
@@ -1348,13 +1350,9 @@ def analysis_capability_status(
     authorization: str | None = Header(default=None),
 ):
     """Read-only owner gate, no model request. Never exposes provider secrets."""
-    import os as _os
-    from app.eliot_analysis_executor import (
-        capability_for, freddy_draft_available, platform_ready,
-    )
+    from app.eliot_analysis_executor import capability_for
     subject=verified_identity(authorization)
     try:
-        motor_ui=None
         with psycopg.connect(**db_params()) as conn:
             with conn.transaction():
                 with conn.cursor() as cur:
@@ -1363,41 +1361,20 @@ def analysis_capability_status(
                         "SELECT organization_id,member_role FROM eliot.my_organizations()"
                     )
                     rows=cur.fetchall()
-                    company=next((row for row in rows if str(row[0])==str(organization_id)),None)
-                    if company is None:
-                        raise HTTPException(status_code=404,detail="Organization not available")
-                    if company[1]!="owner":
-                        raise HTTPException(status_code=403,detail="Owner only")
-                    # Misma fuente que Gestionar empresa → Motor IA (Netplayer = DSL).
-                    cur.execute("SELECT to_regprocedure(%s)",("eliot.my_organization_ai_motor(uuid)",))
-                    reg=cur.fetchone()
-                    if reg and reg[0]:
-                        cur.execute("SELECT eliot.my_organization_ai_motor(%s)",(organization_id,))
-                        row=cur.fetchone(); data=row[0] if row else None
-                        if isinstance(data,dict) and type(data.get("enabled")) is bool:
-                            motor_ui=data["enabled"]
-        cap=capability_for(str(organization_id))
-        if motor_ui is not None:
-            platform=platform_ready()
-            allowlisted=str(organization_id) in {
-                p.strip() for p in _os.getenv("ELIOT_OPENAI_ALLOWED_ORGANIZATIONS","").split(",") if p.strip()
-            }
-            freddy=freddy_draft_available()
-            openai_ok=platform and (allowlisted or motor_ui)
-            enabled=openai_ok or freddy
-            if enabled: reason="ok"
-            elif not motor_ui and not allowlisted and not freddy: reason="motor_off"
-            elif not platform and motor_ui: reason="platform_openai_missing"
-            elif not platform: reason="platform_openai_missing"
-            else: reason="disabled"
-            cap={**cap,"enabled":enabled,"motor_enabled":motor_ui,"platform_ready":platform,
-                 "freddy_draft":freddy,"reason":reason}
+        company=next((row for row in rows if str(row[0])==str(organization_id)),None)
+        if company is None:
+            raise HTTPException(status_code=404,detail="Organization not available")
+        if company[1]!="owner":
+            raise HTTPException(status_code=403,detail="Owner only")
+        # Mismo interruptor que Gestionar empresa (subject → my_organization_ai_motor).
+        cap=capability_for(str(organization_id),subject=subject)
         return {"organization_id":str(organization_id),
                 "enabled":cap["enabled"],
                 "motor_enabled":cap["motor_enabled"],
                 "platform_ready":cap["platform_ready"],
                 "freddy_draft":cap["freddy_draft"],
                 "reason":cap["reason"],
+                "detail":cap.get("detail"),
                 "capability":"analysis_draft_v1",
                 "requires_fresh_approval":True,
                 "external_tools_enabled":False,

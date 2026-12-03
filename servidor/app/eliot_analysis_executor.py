@@ -92,32 +92,79 @@ def platform_ready() -> bool:
     )
 
 
-def is_enabled_for(organization_id: str) -> bool:
-    """Plataforma OK (Railway) y (flag BD o allowlist env de compatibilidad)."""
-    if not platform_ready():
-        return False
-    allowed = {
+def _allowlisted(organization_id: str) -> bool:
+    return organization_id in {
         part.strip() for part in os.getenv("ELIOT_OPENAI_ALLOWED_ORGANIZATIONS", "").split(",")
         if part.strip()
     }
-    if organization_id in allowed:
+
+
+def motor_enabled_for_owner(organization_id: str, subject: str) -> bool | None:
+    """Misma lectura que Gestionar empresa → Motor IA (my_organization_ai_motor).
+
+    None = migración 044 no disponible o error de lectura.
+    """
+    try:
+        from app import eliot_db
+        params = eliot_db.identity_params()
+        with eliot_db.connect(**params) as c:
+            with c.cursor() as cur:
+                cur.execute("SELECT set_config('app.verified_subject',%s,true)", (subject,))
+                cur.execute("SELECT to_regprocedure(%s)", ("eliot.my_organization_ai_motor(uuid)",))
+                reg = cur.fetchone()
+                if not reg or not reg[0]:
+                    return None
+                cur.execute("SELECT eliot.my_organization_ai_motor(%s)", (organization_id,))
+                row = cur.fetchone()
+                data = row[0] if row else None
+                if isinstance(data, dict) and type(data.get("enabled")) is bool:
+                    return bool(data["enabled"])
+    except Exception as exc:
+        print("ai_motor: owner read FALLÓ:", type(exc).__name__, flush=True)
+    return None
+
+
+def is_enabled_for(organization_id: str, *, subject: str | None = None) -> bool:
+    """Plataforma OK (Railway) y (flag BD / interruptor del dueño / allowlist)."""
+    if not platform_ready():
+        return False
+    if _allowlisted(organization_id):
         return True
+    if subject:
+        owned = motor_enabled_for_owner(organization_id, subject)
+        if owned is not None:
+            return owned
     return _db_motor_enabled(organization_id)
 
 
-def drafts_available_for(organization_id: str) -> bool:
+def drafts_available_for(organization_id: str, *, subject: str | None = None) -> bool:
     """Borradores de tarea: OpenAI (Motor IA) o Anthropic de Freddy."""
-    return is_enabled_for(organization_id) or freddy_draft_available()
+    return is_enabled_for(organization_id, subject=subject) or freddy_draft_available()
 
 
-def capability_for(organization_id: str) -> dict:
+REASON_DETAIL = {
+    "ok": "ok",
+    "motor_off": (
+        "Motor IA apagado para esta empresa. En Gestionar empresa → Perfil activa "
+        "«Motor IA» (cada empresa tiene el suyo; no vale el de Digital Services)."
+    ),
+    "platform_openai_missing": (
+        "Motor de la empresa OK, pero falta OpenAI en Railway "
+        "(ELIOT_ANALYSIS_EXECUTOR_ENABLED, ELIOT_OPENAI_ENABLED, OPENAI_API_KEY y modelo allowlist)."
+    ),
+    "disabled": "Análisis no disponible para esta empresa ahora mismo.",
+}
+
+
+def capability_for(organization_id: str, *, subject: str | None = None) -> dict:
     """Estado legible para la UI (no expone secretos)."""
     motor = _db_motor_enabled(organization_id)
+    if subject:
+        owned = motor_enabled_for_owner(organization_id, subject)
+        if owned is not None:
+            motor = owned
     platform = platform_ready()
-    allowlisted = organization_id in {
-        part.strip() for part in os.getenv("ELIOT_OPENAI_ALLOWED_ORGANIZATIONS", "").split(",")
-        if part.strip()
-    }
+    allowlisted = _allowlisted(organization_id)
     openai_ok = platform and (allowlisted or motor)
     freddy = freddy_draft_available()
     enabled = openai_ok or freddy
@@ -137,6 +184,7 @@ def capability_for(organization_id: str) -> dict:
         "platform_ready": platform,
         "freddy_draft": freddy,
         "reason": reason,
+        "detail": REASON_DETAIL.get(reason, REASON_DETAIL["disabled"]),
     }
 
 
@@ -198,7 +246,7 @@ def generate_draft(
     request_key=None,
 ) -> tuple[str | None, str | None]:
     """Return (report, error code); never raise provider details to API clients."""
-    if not is_enabled_for(organization_id):
+    if not is_enabled_for(organization_id, subject=verified_subject):
         return None, "provider_error"
     if not 3 <= len(task_title.strip()) <= 200:
         return None, "invalid_response"
